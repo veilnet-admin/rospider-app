@@ -333,6 +333,33 @@ describe('JointFollower', () => {
     expect(f.position().base).toBe(-30)
   })
 
+  it('starts a Rest from where the servos are the moment it is pressed', () => {
+    const f = new JointFollower()
+    f.since(1000)
+    f.seed(at)
+    f.setTarget('base', 36)
+    f.tick(f.since(1200))
+    // pressed 100 ms after that tick: the base is half way along its 36 deg move
+    expect(f.rest(1300, 1500)).toBe(true)
+    // the wheels wait for it
+    expect(f.setTarget('base', 10)).toBeNull()
+    // and stopping it at once leaves the base where the Rest started from
+    const out = f.halt(0)!
+    expect(out.moves).toContainEqual([19, pulseOf(18)])
+  })
+
+  it('refuses a Rest whose way home passes through the body or legs', () => {
+    const f = new JointFollower()
+    f.since(0)
+    // swung right round and folded: safe here, but the straight way home cuts through the body
+    const folded = fromPulses([0, 325, 0, 50, 500])
+    expect(isSafe(folded)).toBe(true)
+    f.seed(folded)
+    const before = f.commanded
+    expect(f.rest(100, 1500)).toBe(false)
+    expect(f.commanded).toEqual(before)
+  })
+
   it('measures the wall time between asks, nothing before the first', () => {
     const f = new JointFollower()
     expect(f.since(1000)).toBe(0)

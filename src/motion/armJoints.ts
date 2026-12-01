@@ -237,6 +237,17 @@ export class JointFollower {
     this.busyUntil = this.clock + ms
   }
 
+  // Rest pressed at wall time `nowMs`: back to the stowed pose over `ms`, checked from where
+  // the servos are that moment. False, and nothing changed, when the way home would go
+  // further into the body, the legs or the floor; the caller sends the move on true.
+  rest(nowMs: number, ms: number) {
+    if (!this.commanded) return false
+    this.elapse(this.since(nowMs))
+    if (!pathSafe(this.where(), HOME_ANGLES)) return false
+    this.settle(HOME_ANGLES, ms)
+    return true
+  }
+
   // forget the arm: it is read afresh before the wheels move it again. A move still running
   // is remembered, so the wheels still wait for it and know where it has got to.
   clear() {
