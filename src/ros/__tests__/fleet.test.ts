@@ -156,6 +156,28 @@ describe('Fleet', () => {
     expect(seen).toBe(fleet.session('r'))
   })
 
+  it('counts the robots online, heard from sessions opened after the listener came', () => {
+    const { fleet, bridges } = make([spider, rover])
+    let heard = 0
+    // the fleet screen listens before the fleet has started
+    const off = fleet.subscribeSessions(() => (heard += 1))
+    fleet.start()
+    expect(fleet.onlineCount()).toBe(0)
+    bridges[0].connected()
+    expect(fleet.onlineCount()).toBe(1)
+    expect(heard).toBeGreaterThan(0)
+    // an edit that relinks a robot opens a new session: it is heard too
+    fleet.update('r', { ...rover, host: '192.168.4.187' })
+    heard = 0
+    bridges.at(-1)!.connected()
+    expect(heard).toBeGreaterThan(0)
+    expect(fleet.onlineCount()).toBe(2)
+    off()
+    heard = 0
+    bridges[0].disconnect()
+    expect(heard).toBe(0)
+  })
+
   it('starts once, and afresh after dispose', () => {
     const { fleet, bridges } = make([rover])
     fleet.start()

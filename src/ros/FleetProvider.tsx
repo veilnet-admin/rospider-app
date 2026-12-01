@@ -58,19 +58,7 @@ export function useSessionState(session: RobotSession | undefined): SessionState
 // how many robots are connected; changes only when that number does
 export function useOnlineCount(): number {
   const fleet = useFleet()
-  const robots = useRobots()
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      const offs = robots.map((r) => fleet.session(r.id)?.subscribe(listener))
-      return () => offs.forEach((off) => off?.())
-    },
-    [fleet, robots]
-  )
-  const count = useCallback(
-    () => robots.filter((r) => fleet.session(r.id)?.getState().status === 'connected').length,
-    [fleet, robots]
-  )
-  return useSyncExternalStore(subscribe, count)
+  return useSyncExternalStore(fleet.subscribeSessions, fleet.onlineCount)
 }
 
 // the robot whose screens are open

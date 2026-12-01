@@ -47,6 +47,28 @@ export class Fleet {
     }
   }
 
+  // hears any robot's session change, sessions opened later included (the fleet starting,
+  // an edit relinking a robot)
+  subscribeSessions = (listener: () => void) => {
+    let offs: (() => void)[] = []
+    const attach = () => {
+      offs.forEach((off) => off())
+      offs = [...this.sessions.values()].map((session) => session.subscribe(listener))
+    }
+    attach()
+    const offFleet = this.subscribe(() => {
+      attach()
+      listener()
+    })
+    return () => {
+      offFleet()
+      offs.forEach((off) => off())
+    }
+  }
+
+  // how many robots are connected
+  onlineCount = () => [...this.sessions.values()].filter((s) => s.getState().status === 'connected').length
+
   session(id: string): RobotSession | undefined {
     return this.sessions.get(id)
   }
