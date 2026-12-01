@@ -104,26 +104,35 @@ const LEG_TOP = 0.03
 const FRONT_GAP = { xMin: 0.16, y: 0.09 }
 const FLOOR_MIN = -0.116 + 0.04
 
-// how far a point is inside a place it must not be (m); zero when clear
-function pointIntrusion([x, y, z]: Vec3) {
-  let depth = 0
-  if (z < FLOOR_MIN) depth += FLOOR_MIN - z
-  if (x >= BODY_BOX.xMin && x <= BODY_BOX.xMax && Math.abs(y) <= BODY_BOX.y && z <= BODY_BOX.top) {
-    depth += Math.min(x - BODY_BOX.xMin, BODY_BOX.xMax - x, BODY_BOX.y - Math.abs(y), BODY_BOX.top - z)
-  }
-  if (z < LEG_TOP && !(x >= FRONT_GAP.xMin && Math.abs(y) <= FRONT_GAP.y)) {
+type Zone = 'body' | 'legs' | 'floor'
+type PointDepths = Record<Zone, number>
+const POINTS = ['wrist', 'grip', 'tip'] as const
+const ZONES: Zone[] = ['body', 'legs', 'floor']
+
+// how far a point is inside each place it must not be (m); zero where clear
+function pointDepths([x, y, z]: Vec3): PointDepths {
+  const inBody = x >= BODY_BOX.xMin && x <= BODY_BOX.xMax && Math.abs(y) <= BODY_BOX.y && z <= BODY_BOX.top
+  const inLegs = z < LEG_TOP && !(x >= FRONT_GAP.xMin && Math.abs(y) <= FRONT_GAP.y)
+  return {
+    body: inBody ? Math.min(x - BODY_BOX.xMin, BODY_BOX.xMax - x, BODY_BOX.y - Math.abs(y), BODY_BOX.top - z) : 0,
     // out by going up, or into the gap between the front legs
-    depth += Math.min(LEG_TOP - z, Math.max(FRONT_GAP.xMin - x, Math.abs(y) - FRONT_GAP.y))
+    legs: inLegs ? Math.min(LEG_TOP - z, Math.max(FRONT_GAP.xMin - x, Math.abs(y) - FRONT_GAP.y)) : 0,
+    floor: z < FLOOR_MIN ? FLOOR_MIN - z : 0,
   }
-  return depth
 }
 
-// how far the wrist, gripper and tip are inside the body, the legs or the floor, summed;
-// zero for a safe pose. (The elbow is left out: the shoulder's range never takes it below
-// the shoulder, so it can reach none of them.)
-export function intrusion(j: JointAngles) {
+// how far the wrist, gripper centre and tip are inside the body, the legs and the floor.
+// (The elbow is left out: the shoulder's range never takes it below the shoulder, so it
+// can reach none of them.)
+export function depths(j: JointAngles): Record<(typeof POINTS)[number], PointDepths> {
   const p = armPoints(j)
-  return pointIntrusion(p.wrist) + pointIntrusion(p.grip) + pointIntrusion(p.tip)
+  return { wrist: pointDepths(p.wrist), grip: pointDepths(p.grip), tip: pointDepths(p.tip) }
+}
+
+// all of it, summed: zero for a safe pose
+export function intrusion(j: JointAngles) {
+  const d = depths(j)
+  return POINTS.reduce((sum, point) => sum + ZONES.reduce((s, zone) => s + d[point][zone], 0), 0)
 }
 
 export const isSafe = (j: JointAngles) => intrusion(j) === 0
@@ -146,16 +155,22 @@ function along(from: JointAngles, to: JointAngles) {
   return poses
 }
 
+// no point further into any place than it was: a clear point stays clear
+function noDeeper(before: ReturnType<typeof depths>, after: ReturnType<typeof depths>) {
+  return POINTS.every((point) => ZONES.every((zone) => after[point][zone] <= before[point][zone] + EPS))
+}
+
 // the furthest a move gets without going further in anywhere on its way: from a safe pose,
-// short of the first unsafe one; from an unsafe pose, only as long as it backs out
+// short of the first unsafe one; from an unsafe pose, only as long as every point backs out
+// or stays put
 function furthestAlong(from: JointAngles, to: JointAngles) {
   let last = from
-  let depth = intrusion(from)
+  let was = depths(from)
   for (const pose of along(from, to)) {
-    const next = intrusion(pose)
-    if (next > depth + EPS) return last
+    const now = depths(pose)
+    if (!noDeeper(was, now)) return last
     last = pose
-    depth = next
+    was = now
   }
   return to
 }
@@ -179,6 +194,14 @@ export const MOVE_S = 0.12
 
 export type FollowerMoves = { moves: [number, number][]; duration: number }
 
+type Move = { from: JointAngles; to: JointAngles; start: number; end: number }
+
+const lerp = (a: JointAngles, b: JointAngles, t: number) =>
+  Object.fromEntries(KEYS.map((k) => [k, a[k] + (b[k] - a[k]) * t])) as JointAngles
+
+// a long gap (the app in the background) counts for no more than this
+const MAX_ELAPSE_MS = 5000
+
 export class JointFollower {
   // where the wheels point
   target: JointAngles | null = null
@@ -187,29 +210,34 @@ export class JointFollower {
   // bumped when the follower moves the wheels itself (a hold), so the screen can show it
   version = 0
   private sent: Record<JointKey, number> | null = null
-  // a long move (Rest) still running: the wheels wait for it
-  private busyMs = 0
+  // the follower's own clock (ms), run by its ticks: it keeps going while the arm is read afresh
+  private clock = 0
+  // the last move sent, to tell where the servos are part way along it
+  private move: Move | null = null
+  // a long move (Rest) still running: the wheels wait for it, through a fresh reading too
+  private busyUntil = 0
 
   // where the arm is: read before the wheels move it
   seed(at: JointAngles) {
     this.target = { ...at }
     this.commanded = { ...at }
     this.sent = Object.fromEntries(KEYS.map((k) => [k, pulseOf(at[k])])) as Record<JointKey, number>
-    this.busyMs = 0
   }
 
   // the arm was sent to `at` by a move lasting `ms`: the wheels start from there once it is done
   settle(at: JointAngles, ms: number) {
+    const from = this.commanded ? this.where() : at
     this.seed(at)
-    this.busyMs = ms
+    this.move = { from, to: { ...at }, start: this.clock, end: this.clock + ms }
+    this.busyUntil = this.clock + ms
   }
 
-  // forget the arm: it is read afresh before the wheels move it again
+  // forget the arm: it is read afresh before the wheels move it again. A move still running
+  // is remembered, so the wheels still wait for it and know where it has got to.
   clear() {
     this.target = null
     this.commanded = null
     this.sent = null
-    this.busyMs = 0
   }
 
   // stop where the arm has been told to go
@@ -219,9 +247,29 @@ export class JointFollower {
     this.target = { ...this.commanded }
   }
 
+  // STOP, or the link going: stop the servos where they have got to on a move still running
+  // (a Rest takes 1.5 s), and the wheels with them; null when the arm is still
+  halt(dtMs: number): FollowerMoves | null {
+    this.elapse(dtMs)
+    const move = this.move
+    if (!this.commanded || !this.sent || !move || this.clock >= move.end) {
+      this.hold()
+      return null
+    }
+    const at = this.where()
+    this.move = null
+    this.busyUntil = 0
+    this.commanded = at
+    this.version += 1
+    this.target = { ...at }
+    const moves: [number, number][] = JOINTS.map((j) => [j.servo, pulseOf(at[j.key])])
+    for (const [servo, pulse] of moves) this.sent[JOINTS.find((j) => j.servo === servo)!.key] = pulse
+    return { moves, duration: MOVE_S }
+  }
+
   // a wheel turned: the angle it may have, or null while the arm is unknown or busy
   setTarget(key: JointKey, deg: number) {
-    if (!this.target || this.busyMs > 0) return null
+    if (!this.target || this.clock < this.busyUntil) return null
     const v = furthestSafe(this.target, key, deg)
     this.target = { ...this.target, [key]: v }
     return v
@@ -230,19 +278,17 @@ export class JointFollower {
   // one tick: the servos to move, as [id, pulse], and how long the move takes; null when
   // none need to
   tick(dtMs: number): FollowerMoves | null {
+    this.elapse(dtMs)
     const { target, commanded, sent } = this
-    if (!target || !commanded || !sent) return null
-    const dt = clampDt(dtMs)
-    if (this.busyMs > 0) {
-      this.busyMs = Math.max(0, this.busyMs - dt)
-      return null
-    }
-    const maxStep = (MAX_DEG_PER_S * dt) / 1000
+    if (!target || !commanded || !sent || this.clock < this.busyUntil) return null
+    const maxStep = (MAX_DEG_PER_S * clampDt(dtMs)) / 1000
     const step = { ...commanded }
     for (const k of KEYS) step[k] = commanded[k] + clamp(target[k] - commanded[k], -maxStep, maxStep)
-    // joints chasing their wheels together can pass through a pose none of them ends in:
-    // stop short of it, and the wheels with it
-    const next = furthestAlong(commanded, step)
+    // the servos go from where they have got to, straight to the new goal: check that way.
+    // Joints chasing their wheels together can pass through a pose none of them ends in:
+    // stop short of it, and the wheels with it.
+    const from = this.where()
+    const next = furthestAlong(from, step)
     if (next !== step) {
       this.target = { ...next }
       this.version += 1
@@ -250,15 +296,29 @@ export class JointFollower {
     this.commanded = next
     const moves: [number, number][] = []
     let largest = 0
+    // a servo whose goal is unchanged carries on with the move it has
     for (const j of JOINTS) {
       const pulse = pulseOf(next[j.key])
-      if (pulse !== sent[j.key]) {
-        moves.push([j.servo, pulse])
-        largest = Math.max(largest, Math.abs(angleOf(pulse) - angleOf(sent[j.key])))
-        sent[j.key] = pulse
-      }
+      if (pulse === sent[j.key]) continue
+      moves.push([j.servo, pulse])
+      largest = Math.max(largest, Math.abs(angleOf(pulse) - from[j.key]))
+      sent[j.key] = pulse
     }
-    // a late tick asks for a longer move, never a faster one
-    return moves.length ? { moves, duration: Math.max(MOVE_S, largest / MAX_DEG_PER_S) } : null
+    if (!moves.length) return null
+    // a late tick, or a servo still on its way, asks for a longer move, never a faster one
+    const duration = Math.max(MOVE_S, largest / MAX_DEG_PER_S)
+    this.move = { from, to: next, start: this.clock, end: this.clock + duration * 1000 }
+    return { moves, duration }
+  }
+
+  private elapse(dtMs: number) {
+    this.clock += Math.min(Math.max(0, dtMs), MAX_ELAPSE_MS)
+  }
+
+  // where the servos are: part way along the last move while it runs, else where they were told
+  private where(): JointAngles {
+    const move = this.move
+    if (move && this.clock < move.end) return lerp(move.from, move.to, (this.clock - move.start) / (move.end - move.start))
+    return { ...(this.commanded ?? move?.to ?? HOME_ANGLES) }
   }
 }

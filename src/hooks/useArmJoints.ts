@@ -59,9 +59,10 @@ export function useArmJoints(session: RobotSession, active: boolean) {
       const now = performance.now()
       const dt = now - last
       last = now
-      // a STOP or a failing link stops the arm where it was told to go
+      // a STOP or a failing link stops the arm, part way along a Rest if it is on one
       if (controlsBlocked(session.getState())) {
-        follower.hold()
+        const out = follower.halt(dt)
+        if (out) robot.setServos(out.moves, out.duration)
         return
       }
       const out = follower.tick(dt)
@@ -76,7 +77,13 @@ export function useArmJoints(session: RobotSession, active: boolean) {
       clearTimeout(timeout)
       clearInterval(timer)
       unsubscribe()
-      follower.hold()
+      // the wheels went off: on a STOP or a failing link the arm stops where it has got to
+      if (controlsBlocked(session.getState())) {
+        const out = follower.halt(performance.now() - last)
+        if (out) robot.setServos(out.moves, out.duration)
+      } else {
+        follower.hold()
+      }
     }
   }, [active, bridge, robot, session, follower, reading])
 
@@ -94,7 +101,9 @@ export function useArmJoints(session: RobotSession, active: boolean) {
     note,
     // a wheel turned: the joint takes the angle, short of an unsafe pose
     turn(key: JointKey, deg: number) {
-      if (follower.setTarget(key, deg) !== null) show()
+      if (follower.setTarget(key, deg) === null) return
+      setRestBlocked(null)
+      show()
     },
     toggleGrip() {
       const next = grip === 'closed' ? 'open' : 'closed'

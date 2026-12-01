@@ -1,6 +1,7 @@
 import {
   angleOf,
   armPoints,
+  depths,
   furthestSafe,
   HOME_ANGLES,
   intrusion,
@@ -91,12 +92,28 @@ describe('arm joints', () => {
     expect(isSafe(fromPulses([500, 125, 0, 50, 500]))).toBe(false)
   })
 
-  it('measures how far a pose goes in, zero when safe', () => {
+  it('keeps the gripper centre out too, where the wrist and tip are clear', () => {
+    const pose = fromPulses([0, 475, 0, 450, 500])
+    const d = depths(pose)
+    expect(d.grip.body).toBeGreaterThan(0)
+    expect([d.wrist, d.tip].every((p) => p.body === 0 && p.legs === 0 && p.floor === 0)).toBe(true)
+    expect(isSafe(pose)).toBe(false)
+  })
+
+  it('measures how far each point is in each place, zero when safe', () => {
     expect(intrusion(HOME_ANGLES)).toBe(0)
-    const deep = intrusion(fromPulses([500, 125, 100, 550, 500]))
-    const deeper = intrusion(fromPulses([500, 125, 50, 550, 500]))
-    expect(deep).toBeGreaterThan(0)
-    expect(deeper).toBeGreaterThan(deep)
+    // only the floor: the tip, straight ahead and 0.12 m down
+    const floor = depths(fromPulses([500, 125, 175, 450, 500]))
+    expect(floor.tip.floor).toBeGreaterThan(0)
+    expect(floor.tip.body + floor.tip.legs + floor.grip.floor + floor.wrist.floor).toBe(0)
+    // only the body: the wrist, folded down
+    const body = depths(fromPulses([500, 125, 0, 50, 500]))
+    expect(body.wrist.body).toBeGreaterThan(0)
+    expect(body.wrist.floor).toBe(0)
+    // only the legs: reaching down to the side
+    const legs = depths(fromPulses([125, 300, 250, 250, 500]))
+    expect(legs.tip.legs).toBeGreaterThan(0)
+    expect(legs.tip.floor + legs.tip.body).toBe(0)
   })
 
   it('lets the gripper reach down straight ahead, between the front legs', () => {
@@ -119,6 +136,13 @@ describe('arm joints', () => {
     const out = furthestSafe(down, 'shoulder', 0)
     expect(out).toBeGreaterThan(down.shoulder)
     expect(intrusion({ ...down, shoulder: out })).toBeLessThan(intrusion(down))
+    // backing one point out never lets another go in further, or a clear one in
+    const tangle = { base: 28.36, shoulder: 45.55, elbow: 117.64, wrist: 98.27, roll: 0 }
+    const before = depths(tangle)
+    const got = furthestSafe(tangle, 'shoulder', 53.56)
+    const after = depths({ ...tangle, shoulder: got })
+    for (const point of ['wrist', 'grip', 'tip'] as const)
+      for (const zone of ['body', 'legs', 'floor'] as const) expect(after[point][zone]).toBeLessThanOrEqual(before[point][zone] + 1e-9)
     // held straight up, a safe target is reached, clamped to the joint's range
     expect(furthestSafe({ ...HOME_ANGLES, shoulder: 0, elbow: 0, wrist: 0 }, 'base', 200)).toBe(120)
   })
@@ -178,13 +202,17 @@ describe('JointFollower', () => {
     expect(isSafe({ ...reach, base: got })).toBe(true)
   })
 
-  it('keeps under the cap when a tick comes late: the move takes as long as it needs', () => {
+  it('keeps under the cap when a tick comes late, and on the tick after it', () => {
     const f = new JointFollower()
     f.seed(at)
     f.setTarget('base', 90)
-    const out = f.tick(200)!
-    const step = angleOf(out.moves[0][1])
-    expect(step / out.duration).toBeLessThanOrEqual(MAX_DEG_PER_S + 1)
+    const late = f.tick(200)!
+    const first = angleOf(late.moves[0][1])
+    expect(first / late.duration).toBeLessThanOrEqual(MAX_DEG_PER_S + 1)
+    // 100 ms on, the servo is part way along that move: the next one starts from there
+    const next = f.tick(100)!
+    const there = first * Math.min(1, 0.1 / late.duration)
+    expect((angleOf(next.moves[0][1]) - there) / next.duration).toBeLessThanOrEqual(MAX_DEG_PER_S + 1)
   })
 
   it('holds before two joints moving together pass through an unsafe pose', () => {
@@ -197,6 +225,7 @@ describe('JointFollower', () => {
     expect(pathSafe(from, f.commanded!)).toBe(true)
     // held: the wheels are told where the arm stopped
     expect(f.target).toEqual(f.commanded)
+    expect(f.version).toBe(1)
     expect(f.tick(100)).toBeNull()
   })
 
@@ -208,12 +237,42 @@ describe('JointFollower', () => {
     expect(f.setTarget('base', 30)).toBe(30)
   })
 
+  it('keeps waiting for Rest when the arm is read again meanwhile', () => {
+    const f = new JointFollower()
+    f.seed(at)
+    f.settle(HOME_ANGLES, 1500)
+    f.tick(100)
+    // the wheels go off and on: the arm is read afresh, reporting where Rest sent it
+    f.clear()
+    f.seed(HOME_ANGLES)
+    expect(f.setTarget('base', 30)).toBeNull()
+    for (let t = 100; t < 1500; t += 100) f.tick(100)
+    expect(f.setTarget('base', 30)).toBe(30)
+  })
+
+  it('stops a Rest where the arm has got to', () => {
+    const f = new JointFollower()
+    f.seed({ ...HOME_ANGLES, base: 60 })
+    f.settle(HOME_ANGLES, 1500)
+    for (let t = 0; t < 750; t += 150) f.tick(150)
+    // half way: the base is at 30
+    const out = f.halt(0)!
+    expect(out.moves).toContainEqual([19, pulseOf(30)])
+    expect(f.commanded?.base).toBeCloseTo(30)
+    expect(f.target?.base).toBeCloseTo(30)
+    // and nothing to stop once the arm is still
+    for (let t = 0; t < 300; t += 100) f.tick(100)
+    expect(f.halt(0)).toBeNull()
+  })
+
   it('stops where it is when told to hold, and forgets the arm when cleared', () => {
     const f = new JointFollower()
     f.seed(at)
     f.setTarget('base', 90)
     f.tick(100)
+    const version = f.version
     f.hold()
+    expect(f.version).toBe(version + 1)
     expect(f.tick(100)).toBeNull()
     expect(f.target?.base).toBe(f.commanded?.base)
     f.clear()
