@@ -1,163 +1,635 @@
-import {
-  createThemes,
-  fromShades,
-  levels,
-  ramp,
-  raise,
-  shadows,
-  type GetThemeContext,
-  type ThemeDefinitionContext,
-} from '@tamagui/themes/builder'
+// @ts-nocheck
+export type Theme = {
+  "color-1": string;
+  "color-2": string;
+  "color-3": string;
+  "color-4": string;
+  "color-5": string;
+  "color-6": string;
+  "color-7": string;
+  "color-8": string;
+  "color-9": string;
+  "color-10": string;
+  "color-11": string;
+  "background": string;
+  "background-hover": string;
+  "background-press": string;
+  "background-focus": string;
+  "background-active": string;
+  "border-color": string;
+  "border-color-hover": string;
+  "border-color-press": string;
+  "border-color-focus": string;
+  "color": string;
+  "color-hover": string;
+  "color-press": string;
+  "color-focus": string;
+  "placeholder-color": string;
+  "outline-color": string;
+  "shadow-color": string;
+  "accent-background": string;
+  "accent-color": string;
+  "shadow-1": string;
+  "shadow-2": string;
+  "shadow-3": string;
+  "shadow-4": string;
+  "shadow-5": string;
+  "shadow-6": string;
+  "shadow-7": string;
 
-export const tokens: { color: Record<string, string> } = {
-  color: {
-  "white": "#ffffff",
-  "black": "#000000",
-  "stop": "hsla(21, 88%, 40%, 1)",
-  "stop-text": "hsla(27, 96%, 61%, 1)",
-  "video": "hsla(220, 14%, 3%, 1)",
-  "base-light-50": "hsla(220, 14%, 99%, 1)",
-  "base-light-100": "hsla(220, 14%, 93%, 1)",
-  "base-light-200": "hsla(220, 14%, 87%, 1)",
-  "base-light-300": "hsla(220, 14%, 81%, 1)",
-  "base-light-400": "hsla(220, 14%, 75%, 1)",
-  "base-light-500": "hsla(220, 14%, 68%, 1)",
-  "base-light-600": "hsla(220, 14%, 62%, 1)",
-  "base-light-700": "hsla(220, 14%, 56%, 1)",
-  "base-light-800": "hsla(220, 14%, 50%, 1)",
-  "base-light-900": "hsla(220, 14%, 15%, 1)",
-  "base-light-950": "hsla(220, 14%, 1%, 1)",
-  "base-dark-50": "hsla(220, 14%, 99%, 1)",
-  "base-dark-100": "hsla(220, 14%, 93%, 1)",
-  "base-dark-200": "hsla(220, 14%, 50%, 1)",
-  "base-dark-300": "hsla(220, 14%, 44%, 1)",
-  "base-dark-400": "hsla(220, 14%, 38%, 1)",
-  "base-dark-500": "hsla(220, 14%, 32%, 1)",
-  "base-dark-600": "hsla(220, 14%, 26%, 1)",
-  "base-dark-700": "hsla(220, 14%, 20%, 1)",
-  "base-dark-800": "hsla(220, 14%, 14%, 1)",
-  "base-dark-900": "hsla(220, 14%, 8%, 1)",
-  "base-dark-950": "hsla(220, 14%, 2%, 1)",
-  "accent-light-50": "hsla(212, 92%, 40%, 1)",
-  "accent-light-100": "hsla(212, 92%, 43%, 1)",
-  "accent-light-200": "hsla(212, 92%, 46%, 1)",
-  "accent-light-300": "hsla(212, 92%, 49%, 1)",
-  "accent-light-400": "hsla(212, 92%, 53%, 1)",
-  "accent-light-500": "hsla(212, 92%, 56%, 1)",
-  "accent-light-600": "hsla(212, 92%, 59%, 1)",
-  "accent-light-700": "hsla(212, 92%, 62%, 1)",
-  "accent-light-800": "hsla(212, 92%, 65%, 1)",
-  "accent-light-900": "hsla(212, 92%, 95%, 1)",
-  "accent-light-950": "hsla(212, 92%, 95%, 1)",
-  "accent-dark-50": "hsla(212, 92%, 95%, 1)",
-  "accent-dark-100": "hsla(212, 92%, 90%, 1)",
-  "accent-dark-200": "hsla(212, 92%, 60%, 1)",
-  "accent-dark-300": "hsla(212, 92%, 57%, 1)",
-  "accent-dark-400": "hsla(212, 92%, 54%, 1)",
-  "accent-dark-500": "hsla(212, 92%, 51%, 1)",
-  "accent-dark-600": "hsla(212, 92%, 48%, 1)",
-  "accent-dark-700": "hsla(212, 92%, 44%, 1)",
-  "accent-dark-800": "hsla(212, 92%, 41%, 1)",
-  "accent-dark-900": "hsla(212, 92%, 38%, 1)",
-  "accent-dark-950": "hsla(212, 92%, 35%, 1)"
-},
 }
 
-const light = {
-  "background": 50,
-  "background-hover": 100,
-  "background-press": 50,
-  "background-focus": 100,
-  "background-active": "white",
-  "border-color": 200,
-  "border-color-hover": 300,
-  "border-color-press": 200,
-  "border-color-focus": 300,
-  "color": 950,
-  "color-hover": 950,
-  "color-press": 950,
-  "color-focus": 950,
-  "placeholder-color": 500,
-  "outline-color": 400,
-  "shadow-color": "shadow-4",
-  "accent-background": "accent-light-600",
-  "accent-color": "accent-light-50"
-} as const
-const dark = {
-  "background": 950,
-  "background-hover": 900,
-  "background-press": 950,
-  "background-focus": 900,
-  "background-active": 900,
-  "border-color": 800,
-  "border-color-hover": 700,
-  "border-color-press": 800,
-  "border-color-focus": 700,
-  "color": 50,
-  "color-hover": 50,
-  "color-press": 50,
-  "color-focus": 50,
-  "placeholder-color": 500,
-  "outline-color": 400,
-  "shadow-color": "shadow-4",
-  "accent-background": "accent-dark-500",
-  "accent-color": "accent-dark-950"
-} as const
-
-export const scales = {
-  light: {
-    1: light,
-    2: raise(light, 1),
-    3: raise(light, 2),
-    4: raise(light, 3),
-  },
-  dark: {
-    1: dark,
-    2: raise(dark, -1),
-    3: raise(dark, -2),
-    4: raise(dark, -3),
-  },
-} as const
-
-type Recipe = {
-  scheme: 'light' | 'dark'
-  palette: 'base-light' | 'base-dark' | 'accent-light' | 'accent-dark'
-  level?: 1 | 2 | 3 | 4
-}
-
-export const tree = {
-  light: { scheme: 'light', palette: 'base-light' },
-  dark: { scheme: 'dark', palette: 'base-dark' },
-  children: {
-    ...levels(),
-    accent: ({ parent }: ThemeDefinitionContext) => ({
-      palette: parent.scheme === 'dark' ? 'accent-dark' : 'accent-light',
-      level: 1,
-      children: levels(),
-    }),
-    inverse: ({ parent }: ThemeDefinitionContext) => {
-      const scheme = parent.scheme === 'light' ? 'dark' : 'light'
-      return {
-        scheme,
-        palette: scheme === 'dark' ? 'base-dark' : 'base-light',
-        level: 1,
-        children: levels(),
-      }
-    },
-  },
-} as const
-
-export function getTheme({ recipe }: GetThemeContext<typeof tokens, Recipe>) {
-  const scale = scales[recipe.scheme][recipe.level ?? 1]
-  // shadows are theme values, not color tokens: resolve them per scheme like the builder's default getTheme
-  const schemeShadows = shadows[recipe.scheme]
-  return {
-    ...ramp(recipe.palette, recipe.scheme, scale),
-    ...fromShades(recipe.palette, scale),
-    ...schemeShadows,
-    'shadow-color': schemeShadows[scale['shadow-color']],
+function t(a: [number, number][], scheme?: 'light' | 'dark') {
+  let res: Record<string,string> = {}
+  for (const [ki, vi] of a) {
+    res[ks[ki] as string] = colors[vi] as string
   }
+  if (scheme) Object.defineProperty(res, Symbol.for('tamagui.theme.scheme'), { value: scheme })
+  return res as Theme
 }
+export const colors = [
+  '#f7f8fa',
+  '#eef0f3',
+  '#dfe2e8',
+  '#c8cdd6',
+  '#a3aab7',
+  '#7c8494',
+  '#5d6574',
+  '#454c59',
+  '#2e333d',
+  '#1c2027',
+  '#0d0f13',
+  '#ffffff',
+  'rgba(0, 0, 0, 0.1)',
+  '#1f74e0',
+  '#eff6ff',
+  'rgba(0, 0, 0, 0.03)',
+  'rgba(0, 0, 0, 0.06)',
+  'rgba(0, 0, 0, 0.17)',
+  'rgba(0, 0, 0, 0.26)',
+  'rgba(0, 0, 0, 0.36)',
+  'rgba(0, 0, 0, 0.5)',
+  '#dbeafe',
+  '#bfdbfe',
+  '#93c5fd',
+  '#60a5fa',
+  '#3b8ef5',
+  '#185cba',
+  '#174b94',
+  '#163e75',
+  '#0f2648',
+  '#000000',
+  'rgba(0, 0, 0, 0.33)',
+  'rgba(0, 0, 0, 0.15)',
+  'rgba(0, 0, 0, 0.23)',
+  'rgba(0, 0, 0, 0.45)',
+  'rgba(0, 0, 0, 0.65)',
+  'rgba(0, 0, 0, 0.8)',
+  'rgba(0, 0, 0, 0.9)',
+  '#fef2f2',
+  '#ffe2e2',
+  '#ffc9c9',
+  '#ffa2a2',
+  '#ff6467',
+  '#fb2c36',
+  '#e7000b',
+  '#c10007',
+  '#9f0712',
+  '#82181a',
+  '#460809',
+  '#fefce8',
+  '#fef9c2',
+  '#fff085',
+  '#ffdf20',
+  '#fdc700',
+  '#f0b100',
+  '#d08700',
+  '#a65f00',
+  '#894b00',
+  '#733e0a',
+  '#432004',
+  '#f0fdf4',
+  '#dcfce7',
+  '#b9f8cf',
+  '#7bf1a8',
+  '#05df72',
+  '#00c950',
+  '#00a63e',
+  '#008236',
+  '#016630',
+  '#0d542b',
+  '#032e15',
+]
 
-export const themes = createThemes(tokens, tree, { getTheme })
-export type Themes = typeof themes
+const ks = [
+"color-1",
+"color-2",
+"color-3",
+"color-4",
+"color-5",
+"color-6",
+"color-7",
+"color-8",
+"color-9",
+"color-10",
+"color-11",
+"background",
+"background-hover",
+"background-press",
+"background-focus",
+"background-active",
+"border-color",
+"border-color-hover",
+"border-color-press",
+"border-color-focus",
+"color",
+"color-hover",
+"color-press",
+"color-focus",
+"placeholder-color",
+"outline-color",
+"shadow-color",
+"accent-background",
+"accent-color",
+"shadow-1",
+"shadow-2",
+"shadow-3",
+"shadow-4",
+"shadow-5",
+"shadow-6",
+"shadow-7"]
+
+
+const n1 = t([[0, 0],[1, 1],[2, 2],[3, 3],[4, 4],[5, 5],[6, 6],[7, 7],[8, 8],[9, 9],[10, 10],[11, 0],[12, 11],[13, 1],[14, 11],[15, 11],[16, 2],[17, 3],[18, 2],[19, 3],[20, 10],[21, 10],[22, 10],[23, 10],[24, 6],[25, 4],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n2 = t([[0, 0],[1, 1],[2, 2],[3, 3],[4, 4],[5, 5],[6, 6],[7, 7],[8, 8],[9, 9],[10, 10],[11, 1],[12, 0],[13, 2],[14, 0],[15, 0],[16, 3],[17, 4],[18, 3],[19, 4],[20, 10],[21, 10],[22, 10],[23, 10],[24, 6],[25, 4],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n3 = t([[0, 0],[1, 1],[2, 2],[3, 3],[4, 4],[5, 5],[6, 6],[7, 7],[8, 8],[9, 9],[10, 10],[11, 2],[12, 1],[13, 3],[14, 1],[15, 1],[16, 4],[17, 5],[18, 4],[19, 5],[20, 10],[21, 10],[22, 10],[23, 10],[24, 6],[25, 4],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n4 = t([[0, 0],[1, 1],[2, 2],[3, 3],[4, 4],[5, 5],[6, 6],[7, 7],[8, 8],[9, 9],[10, 10],[11, 3],[12, 2],[13, 4],[14, 2],[15, 2],[16, 5],[17, 6],[18, 5],[19, 6],[20, 10],[21, 10],[22, 10],[23, 10],[24, 6],[25, 4],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n5 = t([[0, 14],[1, 21],[2, 22],[3, 23],[4, 24],[5, 25],[6, 13],[7, 26],[8, 27],[9, 28],[10, 29],[11, 21],[12, 14],[13, 22],[14, 14],[15, 14],[16, 23],[17, 24],[18, 23],[19, 24],[20, 26],[21, 26],[22, 26],[23, 26],[24, 13],[25, 24],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n6 = t([[0, 14],[1, 21],[2, 22],[3, 23],[4, 24],[5, 25],[6, 13],[7, 26],[8, 27],[9, 28],[10, 29],[11, 22],[12, 21],[13, 23],[14, 21],[15, 21],[16, 24],[17, 25],[18, 24],[19, 25],[20, 27],[21, 27],[22, 27],[23, 27],[24, 13],[25, 24],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n7 = t([[0, 14],[1, 21],[2, 22],[3, 23],[4, 24],[5, 25],[6, 13],[7, 26],[8, 27],[9, 28],[10, 29],[11, 23],[12, 22],[13, 24],[14, 22],[15, 22],[16, 25],[17, 13],[18, 25],[19, 13],[20, 28],[21, 28],[22, 28],[23, 28],[24, 26],[25, 24],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n8 = t([[0, 29],[1, 28],[2, 27],[3, 26],[4, 13],[5, 25],[6, 24],[7, 23],[8, 22],[9, 21],[10, 14],[11, 13],[12, 25],[13, 26],[14, 25],[15, 25],[16, 26],[17, 13],[18, 26],[19, 13],[20, 14],[21, 14],[22, 14],[23, 14],[24, 22],[25, 24],[26, 12],[27, 14],[28, 26],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n9 = t([[0, 10],[1, 9],[2, 8],[3, 7],[4, 6],[5, 5],[6, 4],[7, 3],[8, 2],[9, 1],[10, 0],[11, 10],[12, 9],[13, 30],[14, 9],[15, 9],[16, 8],[17, 7],[18, 8],[19, 7],[20, 0],[21, 0],[22, 0],[23, 0],[24, 5],[25, 4],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n10 = t([[0, 10],[1, 9],[2, 8],[3, 7],[4, 6],[5, 5],[6, 4],[7, 3],[8, 2],[9, 1],[10, 0],[11, 9],[12, 8],[13, 10],[14, 8],[15, 8],[16, 7],[17, 6],[18, 7],[19, 6],[20, 0],[21, 0],[22, 0],[23, 0],[24, 5],[25, 4],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n11 = t([[0, 10],[1, 9],[2, 8],[3, 7],[4, 6],[5, 5],[6, 4],[7, 3],[8, 2],[9, 1],[10, 0],[11, 8],[12, 7],[13, 9],[14, 7],[15, 7],[16, 6],[17, 5],[18, 6],[19, 5],[20, 0],[21, 0],[22, 0],[23, 0],[24, 5],[25, 4],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n12 = t([[0, 10],[1, 9],[2, 8],[3, 7],[4, 6],[5, 5],[6, 4],[7, 3],[8, 2],[9, 1],[10, 0],[11, 7],[12, 6],[13, 8],[14, 6],[15, 6],[16, 5],[17, 4],[18, 5],[19, 4],[20, 0],[21, 0],[22, 0],[23, 0],[24, 4],[25, 4],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n13 = t([[0, 0],[1, 1],[2, 2],[3, 3],[4, 4],[5, 5],[6, 6],[7, 7],[8, 8],[9, 9],[10, 10],[11, 11],[12, 11],[13, 11],[14, 11],[15, 11],[16, 2],[17, 2],[18, 2],[19, 2],[20, 10],[21, 10],[22, 10],[23, 10],[24, 6],[25, 4],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n14 = t([[0, 0],[1, 1],[2, 2],[3, 3],[4, 4],[5, 5],[6, 6],[7, 7],[8, 8],[9, 9],[10, 10],[11, 0],[12, 0],[13, 0],[14, 0],[15, 0],[16, 3],[17, 3],[18, 3],[19, 3],[20, 10],[21, 10],[22, 10],[23, 10],[24, 6],[25, 4],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n15 = t([[0, 0],[1, 1],[2, 2],[3, 3],[4, 4],[5, 5],[6, 6],[7, 7],[8, 8],[9, 9],[10, 10],[11, 1],[12, 1],[13, 1],[14, 1],[15, 1],[16, 4],[17, 4],[18, 4],[19, 4],[20, 10],[21, 10],[22, 10],[23, 10],[24, 6],[25, 4],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n16 = t([[0, 0],[1, 1],[2, 2],[3, 3],[4, 4],[5, 5],[6, 6],[7, 7],[8, 8],[9, 9],[10, 10],[11, 2],[12, 2],[13, 2],[14, 2],[15, 2],[16, 5],[17, 5],[18, 5],[19, 5],[20, 10],[21, 10],[22, 10],[23, 10],[24, 6],[25, 4],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n17 = t([[0, 38],[1, 39],[2, 40],[3, 41],[4, 42],[5, 43],[6, 44],[7, 45],[8, 46],[9, 47],[10, 48],[11, 39],[12, 38],[13, 40],[14, 38],[15, 38],[16, 41],[17, 42],[18, 41],[19, 42],[20, 45],[21, 45],[22, 45],[23, 45],[24, 43],[25, 42],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n18 = t([[0, 38],[1, 39],[2, 40],[3, 41],[4, 42],[5, 43],[6, 44],[7, 45],[8, 46],[9, 47],[10, 48],[11, 40],[12, 39],[13, 41],[14, 39],[15, 39],[16, 42],[17, 43],[18, 42],[19, 43],[20, 46],[21, 46],[22, 46],[23, 46],[24, 44],[25, 42],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n19 = t([[0, 38],[1, 39],[2, 40],[3, 41],[4, 42],[5, 43],[6, 44],[7, 45],[8, 46],[9, 47],[10, 48],[11, 41],[12, 40],[13, 42],[14, 40],[15, 40],[16, 43],[17, 44],[18, 43],[19, 44],[20, 47],[21, 47],[22, 47],[23, 47],[24, 45],[25, 42],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n20 = t([[0, 49],[1, 50],[2, 51],[3, 52],[4, 53],[5, 54],[6, 55],[7, 56],[8, 57],[9, 58],[10, 59],[11, 50],[12, 49],[13, 51],[14, 49],[15, 49],[16, 52],[17, 53],[18, 52],[19, 53],[20, 56],[21, 56],[22, 56],[23, 56],[24, 56],[25, 53],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n21 = t([[0, 49],[1, 50],[2, 51],[3, 52],[4, 53],[5, 54],[6, 55],[7, 56],[8, 57],[9, 58],[10, 59],[11, 51],[12, 50],[13, 52],[14, 50],[15, 50],[16, 53],[17, 54],[18, 53],[19, 54],[20, 57],[21, 57],[22, 57],[23, 57],[24, 56],[25, 53],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n22 = t([[0, 49],[1, 50],[2, 51],[3, 52],[4, 53],[5, 54],[6, 55],[7, 56],[8, 57],[9, 58],[10, 59],[11, 52],[12, 51],[13, 53],[14, 51],[15, 51],[16, 54],[17, 55],[18, 54],[19, 55],[20, 58],[21, 58],[22, 58],[23, 58],[24, 56],[25, 53],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n23 = t([[0, 60],[1, 61],[2, 62],[3, 63],[4, 64],[5, 65],[6, 66],[7, 67],[8, 68],[9, 69],[10, 70],[11, 61],[12, 60],[13, 62],[14, 60],[15, 60],[16, 63],[17, 64],[18, 63],[19, 64],[20, 67],[21, 67],[22, 67],[23, 67],[24, 67],[25, 64],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n24 = t([[0, 60],[1, 61],[2, 62],[3, 63],[4, 64],[5, 65],[6, 66],[7, 67],[8, 68],[9, 69],[10, 70],[11, 62],[12, 61],[13, 63],[14, 61],[15, 61],[16, 64],[17, 65],[18, 64],[19, 65],[20, 68],[21, 68],[22, 68],[23, 68],[24, 67],[25, 64],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n25 = t([[0, 60],[1, 61],[2, 62],[3, 63],[4, 64],[5, 65],[6, 66],[7, 67],[8, 68],[9, 69],[10, 70],[11, 63],[12, 62],[13, 64],[14, 62],[15, 62],[16, 65],[17, 66],[18, 65],[19, 66],[20, 69],[21, 69],[22, 69],[23, 69],[24, 67],[25, 64],[26, 12],[27, 13],[28, 14],[29, 15],[30, 16],[31, 12],[32, 17],[33, 18],[34, 19],[35, 20]], "light")
+const n26 = t([[0, 29],[1, 28],[2, 27],[3, 26],[4, 13],[5, 25],[6, 24],[7, 23],[8, 22],[9, 21],[10, 14],[11, 28],[12, 27],[13, 29],[14, 27],[15, 27],[16, 26],[17, 13],[18, 26],[19, 13],[20, 22],[21, 22],[22, 22],[23, 22],[24, 25],[25, 13],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n27 = t([[0, 29],[1, 28],[2, 27],[3, 26],[4, 13],[5, 25],[6, 24],[7, 23],[8, 22],[9, 21],[10, 14],[11, 27],[12, 26],[13, 28],[14, 26],[15, 26],[16, 13],[17, 25],[18, 13],[19, 25],[20, 21],[21, 21],[22, 21],[23, 21],[24, 24],[25, 13],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n28 = t([[0, 29],[1, 28],[2, 27],[3, 26],[4, 13],[5, 25],[6, 24],[7, 23],[8, 22],[9, 21],[10, 14],[11, 26],[12, 13],[13, 27],[14, 13],[15, 13],[16, 25],[17, 24],[18, 25],[19, 24],[20, 14],[21, 14],[22, 14],[23, 14],[24, 23],[25, 13],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n29 = t([[0, 29],[1, 28],[2, 27],[3, 26],[4, 13],[5, 25],[6, 24],[7, 23],[8, 22],[9, 21],[10, 14],[11, 25],[12, 24],[13, 13],[14, 24],[15, 24],[16, 13],[17, 25],[18, 13],[19, 25],[20, 29],[21, 29],[22, 29],[23, 29],[24, 28],[25, 24],[26, 31],[27, 14],[28, 26],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n30 = t([[0, 10],[1, 9],[2, 8],[3, 7],[4, 6],[5, 5],[6, 4],[7, 3],[8, 2],[9, 1],[10, 0],[11, 9],[12, 9],[13, 9],[14, 9],[15, 9],[16, 8],[17, 8],[18, 8],[19, 8],[20, 0],[21, 0],[22, 0],[23, 0],[24, 5],[25, 4],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n31 = t([[0, 10],[1, 9],[2, 8],[3, 7],[4, 6],[5, 5],[6, 4],[7, 3],[8, 2],[9, 1],[10, 0],[11, 8],[12, 8],[13, 8],[14, 8],[15, 8],[16, 7],[17, 7],[18, 7],[19, 7],[20, 0],[21, 0],[22, 0],[23, 0],[24, 5],[25, 4],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n32 = t([[0, 10],[1, 9],[2, 8],[3, 7],[4, 6],[5, 5],[6, 4],[7, 3],[8, 2],[9, 1],[10, 0],[11, 7],[12, 7],[13, 7],[14, 7],[15, 7],[16, 6],[17, 6],[18, 6],[19, 6],[20, 0],[21, 0],[22, 0],[23, 0],[24, 4],[25, 4],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n33 = t([[0, 10],[1, 9],[2, 8],[3, 7],[4, 6],[5, 5],[6, 4],[7, 3],[8, 2],[9, 1],[10, 0],[11, 6],[12, 6],[13, 6],[14, 6],[15, 6],[16, 5],[17, 5],[18, 5],[19, 5],[20, 0],[21, 0],[22, 0],[23, 0],[24, 3],[25, 4],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n34 = t([[0, 48],[1, 47],[2, 46],[3, 45],[4, 44],[5, 43],[6, 42],[7, 41],[8, 40],[9, 39],[10, 38],[11, 47],[12, 46],[13, 48],[14, 46],[15, 46],[16, 45],[17, 44],[18, 45],[19, 44],[20, 40],[21, 40],[22, 40],[23, 40],[24, 42],[25, 44],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n35 = t([[0, 48],[1, 47],[2, 46],[3, 45],[4, 44],[5, 43],[6, 42],[7, 41],[8, 40],[9, 39],[10, 38],[11, 46],[12, 45],[13, 47],[14, 45],[15, 45],[16, 44],[17, 43],[18, 44],[19, 43],[20, 39],[21, 39],[22, 39],[23, 39],[24, 41],[25, 44],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n36 = t([[0, 48],[1, 47],[2, 46],[3, 45],[4, 44],[5, 43],[6, 42],[7, 41],[8, 40],[9, 39],[10, 38],[11, 45],[12, 44],[13, 46],[14, 44],[15, 44],[16, 43],[17, 42],[18, 43],[19, 42],[20, 38],[21, 38],[22, 38],[23, 38],[24, 41],[25, 44],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n37 = t([[0, 59],[1, 58],[2, 57],[3, 56],[4, 55],[5, 54],[6, 53],[7, 52],[8, 51],[9, 50],[10, 49],[11, 58],[12, 57],[13, 59],[14, 57],[15, 57],[16, 56],[17, 55],[18, 56],[19, 55],[20, 51],[21, 51],[22, 51],[23, 51],[24, 54],[25, 55],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n38 = t([[0, 59],[1, 58],[2, 57],[3, 56],[4, 55],[5, 54],[6, 53],[7, 52],[8, 51],[9, 50],[10, 49],[11, 57],[12, 56],[13, 58],[14, 56],[15, 56],[16, 55],[17, 54],[18, 55],[19, 54],[20, 50],[21, 50],[22, 50],[23, 50],[24, 54],[25, 55],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n39 = t([[0, 59],[1, 58],[2, 57],[3, 56],[4, 55],[5, 54],[6, 53],[7, 52],[8, 51],[9, 50],[10, 49],[11, 56],[12, 55],[13, 57],[14, 55],[15, 55],[16, 54],[17, 53],[18, 54],[19, 53],[20, 49],[21, 49],[22, 49],[23, 49],[24, 53],[25, 55],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n40 = t([[0, 70],[1, 69],[2, 68],[3, 67],[4, 66],[5, 65],[6, 64],[7, 63],[8, 62],[9, 61],[10, 60],[11, 69],[12, 68],[13, 70],[14, 68],[15, 68],[16, 67],[17, 66],[18, 67],[19, 66],[20, 62],[21, 62],[22, 62],[23, 62],[24, 65],[25, 66],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n41 = t([[0, 70],[1, 69],[2, 68],[3, 67],[4, 66],[5, 65],[6, 64],[7, 63],[8, 62],[9, 61],[10, 60],[11, 68],[12, 67],[13, 69],[14, 67],[15, 67],[16, 66],[17, 65],[18, 66],[19, 65],[20, 61],[21, 61],[22, 61],[23, 61],[24, 65],[25, 66],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+const n42 = t([[0, 70],[1, 69],[2, 68],[3, 67],[4, 66],[5, 65],[6, 64],[7, 63],[8, 62],[9, 61],[10, 60],[11, 67],[12, 66],[13, 68],[14, 66],[15, 66],[16, 65],[17, 64],[18, 65],[19, 64],[20, 60],[21, 60],[22, 60],[23, 60],[24, 63],[25, 66],[26, 31],[27, 13],[28, 14],[29, 32],[30, 33],[31, 31],[32, 34],[33, 35],[34, 36],[35, 37]], "dark")
+
+export type ThemeNames =
+ | "light"
+ | "light_white"
+ | "dark_inverse"
+ | "dark_white"
+ | "light_level2"
+ | "light_white_level2"
+ | "dark_inverse_level2"
+ | "dark_white_level2"
+ | "light_level2_level2"
+ | "light_level3"
+ | "light_white_level2_level2"
+ | "light_white_level3"
+ | "dark_inverse_level2_level2"
+ | "dark_inverse_level3"
+ | "dark_white_level2_level2"
+ | "dark_white_level3"
+ | "light_level2_level2_level2"
+ | "light_level2_level2_level3"
+ | "light_level2_level2_level4"
+ | "light_level2_level3"
+ | "light_level2_level4"
+ | "light_level3_level2"
+ | "light_level3_level3"
+ | "light_level3_level4"
+ | "light_level4"
+ | "light_white_level2_level2_level2"
+ | "light_white_level2_level2_level3"
+ | "light_white_level2_level2_level4"
+ | "light_white_level2_level3"
+ | "light_white_level2_level4"
+ | "light_white_level3_level2"
+ | "light_white_level3_level3"
+ | "light_white_level3_level4"
+ | "light_white_level4"
+ | "dark_inverse_level2_level2_level2"
+ | "dark_inverse_level2_level2_level3"
+ | "dark_inverse_level2_level2_level4"
+ | "dark_inverse_level2_level3"
+ | "dark_inverse_level2_level4"
+ | "dark_inverse_level3_level2"
+ | "dark_inverse_level3_level3"
+ | "dark_inverse_level3_level4"
+ | "dark_inverse_level4"
+ | "dark_white_level2_level2_level2"
+ | "dark_white_level2_level2_level3"
+ | "dark_white_level2_level2_level4"
+ | "dark_white_level2_level3"
+ | "dark_white_level2_level4"
+ | "dark_white_level3_level2"
+ | "dark_white_level3_level3"
+ | "dark_white_level3_level4"
+ | "dark_white_level4"
+ | "light_accent"
+ | "light_accent_level2"
+ | "light_accent_level2_level2"
+ | "light_accent_level2_level3"
+ | "light_accent_level2_level4"
+ | "light_accent_level3"
+ | "light_accent_level4"
+ | "light_brand"
+ | "light_brand_level2"
+ | "light_brand_level2_level2"
+ | "light_brand_level2_level2_level2"
+ | "light_brand_level2_level2_level3"
+ | "light_brand_level2_level2_level4"
+ | "light_brand_level2_level3"
+ | "light_brand_level2_level4"
+ | "light_brand_level3"
+ | "light_brand_level3_level2"
+ | "light_brand_level3_level3"
+ | "light_brand_level3_level4"
+ | "light_brand_level4"
+ | "light_inverse"
+ | "light_black"
+ | "dark"
+ | "dark_black"
+ | "light_inverse_level2"
+ | "light_black_level2"
+ | "dark_level2"
+ | "dark_black_level2"
+ | "light_inverse_level2_level2"
+ | "light_inverse_level3"
+ | "light_black_level2_level2"
+ | "light_black_level3"
+ | "dark_level2_level2"
+ | "dark_level3"
+ | "dark_black_level2_level2"
+ | "dark_black_level3"
+ | "light_inverse_level2_level2_level2"
+ | "light_inverse_level2_level2_level3"
+ | "light_inverse_level2_level2_level4"
+ | "light_inverse_level2_level3"
+ | "light_inverse_level2_level4"
+ | "light_inverse_level3_level2"
+ | "light_inverse_level3_level3"
+ | "light_inverse_level3_level4"
+ | "light_inverse_level4"
+ | "light_black_level2_level2_level2"
+ | "light_black_level2_level2_level3"
+ | "light_black_level2_level2_level4"
+ | "light_black_level2_level3"
+ | "light_black_level2_level4"
+ | "light_black_level3_level2"
+ | "light_black_level3_level3"
+ | "light_black_level3_level4"
+ | "light_black_level4"
+ | "dark_level2_level2_level2"
+ | "dark_level2_level2_level3"
+ | "dark_level2_level2_level4"
+ | "dark_level2_level3"
+ | "dark_level2_level4"
+ | "dark_level3_level2"
+ | "dark_level3_level3"
+ | "dark_level3_level4"
+ | "dark_level4"
+ | "dark_black_level2_level2_level2"
+ | "dark_black_level2_level2_level3"
+ | "dark_black_level2_level2_level4"
+ | "dark_black_level2_level3"
+ | "dark_black_level2_level4"
+ | "dark_black_level3_level2"
+ | "dark_black_level3_level3"
+ | "dark_black_level3_level4"
+ | "dark_black_level4"
+ | "light_active"
+ | "light_active_level2"
+ | "light_active_level2_level2"
+ | "light_active_level3"
+ | "light_active_level2_level2_level2"
+ | "light_active_level2_level2_level3"
+ | "light_active_level2_level2_level4"
+ | "light_active_level2_level3"
+ | "light_active_level2_level4"
+ | "light_active_level3_level2"
+ | "light_active_level3_level3"
+ | "light_active_level3_level4"
+ | "light_active_level4"
+ | "light_red"
+ | "light_red_level2"
+ | "light_red_level2_level2"
+ | "light_red_level2_level3"
+ | "light_red_level2_level4"
+ | "light_red_level3"
+ | "light_red_level4"
+ | "light_yellow"
+ | "light_yellow_level2"
+ | "light_yellow_level2_level2"
+ | "light_yellow_level2_level3"
+ | "light_yellow_level2_level4"
+ | "light_yellow_level3"
+ | "light_yellow_level4"
+ | "light_green"
+ | "light_green_level2"
+ | "light_green_level2_level2"
+ | "light_green_level2_level3"
+ | "light_green_level2_level4"
+ | "light_green_level3"
+ | "light_green_level4"
+ | "dark_accent"
+ | "dark_accent_level2"
+ | "dark_accent_level2_level2"
+ | "dark_accent_level2_level3"
+ | "dark_accent_level2_level4"
+ | "dark_accent_level3"
+ | "dark_accent_level4"
+ | "dark_brand"
+ | "dark_brand_level2"
+ | "dark_brand_level2_level2"
+ | "dark_brand_level2_level2_level2"
+ | "dark_brand_level2_level2_level3"
+ | "dark_brand_level2_level2_level4"
+ | "dark_brand_level2_level3"
+ | "dark_brand_level2_level4"
+ | "dark_brand_level3"
+ | "dark_brand_level3_level2"
+ | "dark_brand_level3_level3"
+ | "dark_brand_level3_level4"
+ | "dark_brand_level4"
+ | "dark_active"
+ | "dark_active_level2"
+ | "dark_active_level2_level2"
+ | "dark_active_level3"
+ | "dark_active_level2_level2_level2"
+ | "dark_active_level2_level2_level3"
+ | "dark_active_level2_level2_level4"
+ | "dark_active_level2_level3"
+ | "dark_active_level2_level4"
+ | "dark_active_level3_level2"
+ | "dark_active_level3_level3"
+ | "dark_active_level3_level4"
+ | "dark_active_level4"
+ | "dark_red"
+ | "dark_red_level2"
+ | "dark_red_level2_level2"
+ | "dark_red_level2_level3"
+ | "dark_red_level2_level4"
+ | "dark_red_level3"
+ | "dark_red_level4"
+ | "dark_yellow"
+ | "dark_yellow_level2"
+ | "dark_yellow_level2_level2"
+ | "dark_yellow_level2_level3"
+ | "dark_yellow_level2_level4"
+ | "dark_yellow_level3"
+ | "dark_yellow_level4"
+ | "dark_green"
+ | "dark_green_level2"
+ | "dark_green_level2_level2"
+ | "dark_green_level2_level3"
+ | "dark_green_level2_level4"
+ | "dark_green_level3"
+ | "dark_green_level4"
+
+export type Themes = Record<ThemeNames, Theme>
+
+export const themes: Themes = {
+  "light": n1,
+  "light_white": n1,
+  "dark_inverse": n1,
+  "dark_white": n1,
+  "light_level2": n2,
+  "light_white_level2": n2,
+  "dark_inverse_level2": n2,
+  "dark_white_level2": n2,
+  "light_level2_level2": n3,
+  "light_level3": n3,
+  "light_white_level2_level2": n3,
+  "light_white_level3": n3,
+  "dark_inverse_level2_level2": n3,
+  "dark_inverse_level3": n3,
+  "dark_white_level2_level2": n3,
+  "dark_white_level3": n3,
+  "light_level2_level2_level2": n4,
+  "light_level2_level2_level3": n4,
+  "light_level2_level2_level4": n4,
+  "light_level2_level3": n4,
+  "light_level2_level4": n4,
+  "light_level3_level2": n4,
+  "light_level3_level3": n4,
+  "light_level3_level4": n4,
+  "light_level4": n4,
+  "light_white_level2_level2_level2": n4,
+  "light_white_level2_level2_level3": n4,
+  "light_white_level2_level2_level4": n4,
+  "light_white_level2_level3": n4,
+  "light_white_level2_level4": n4,
+  "light_white_level3_level2": n4,
+  "light_white_level3_level3": n4,
+  "light_white_level3_level4": n4,
+  "light_white_level4": n4,
+  "dark_inverse_level2_level2_level2": n4,
+  "dark_inverse_level2_level2_level3": n4,
+  "dark_inverse_level2_level2_level4": n4,
+  "dark_inverse_level2_level3": n4,
+  "dark_inverse_level2_level4": n4,
+  "dark_inverse_level3_level2": n4,
+  "dark_inverse_level3_level3": n4,
+  "dark_inverse_level3_level4": n4,
+  "dark_inverse_level4": n4,
+  "dark_white_level2_level2_level2": n4,
+  "dark_white_level2_level2_level3": n4,
+  "dark_white_level2_level2_level4": n4,
+  "dark_white_level2_level3": n4,
+  "dark_white_level2_level4": n4,
+  "dark_white_level3_level2": n4,
+  "dark_white_level3_level3": n4,
+  "dark_white_level3_level4": n4,
+  "dark_white_level4": n4,
+  "light_accent": n5,
+  "light_accent_level2": n6,
+  "light_accent_level2_level2": n7,
+  "light_accent_level2_level3": n7,
+  "light_accent_level2_level4": n7,
+  "light_accent_level3": n7,
+  "light_accent_level4": n7,
+  "light_brand": n8,
+  "light_brand_level2": n8,
+  "light_brand_level2_level2": n8,
+  "light_brand_level2_level2_level2": n8,
+  "light_brand_level2_level2_level3": n8,
+  "light_brand_level2_level2_level4": n8,
+  "light_brand_level2_level3": n8,
+  "light_brand_level2_level4": n8,
+  "light_brand_level3": n8,
+  "light_brand_level3_level2": n8,
+  "light_brand_level3_level3": n8,
+  "light_brand_level3_level4": n8,
+  "light_brand_level4": n8,
+  "light_inverse": n9,
+  "light_black": n9,
+  "dark": n9,
+  "dark_black": n9,
+  "light_inverse_level2": n10,
+  "light_black_level2": n10,
+  "dark_level2": n10,
+  "dark_black_level2": n10,
+  "light_inverse_level2_level2": n11,
+  "light_inverse_level3": n11,
+  "light_black_level2_level2": n11,
+  "light_black_level3": n11,
+  "dark_level2_level2": n11,
+  "dark_level3": n11,
+  "dark_black_level2_level2": n11,
+  "dark_black_level3": n11,
+  "light_inverse_level2_level2_level2": n12,
+  "light_inverse_level2_level2_level3": n12,
+  "light_inverse_level2_level2_level4": n12,
+  "light_inverse_level2_level3": n12,
+  "light_inverse_level2_level4": n12,
+  "light_inverse_level3_level2": n12,
+  "light_inverse_level3_level3": n12,
+  "light_inverse_level3_level4": n12,
+  "light_inverse_level4": n12,
+  "light_black_level2_level2_level2": n12,
+  "light_black_level2_level2_level3": n12,
+  "light_black_level2_level2_level4": n12,
+  "light_black_level2_level3": n12,
+  "light_black_level2_level4": n12,
+  "light_black_level3_level2": n12,
+  "light_black_level3_level3": n12,
+  "light_black_level3_level4": n12,
+  "light_black_level4": n12,
+  "dark_level2_level2_level2": n12,
+  "dark_level2_level2_level3": n12,
+  "dark_level2_level2_level4": n12,
+  "dark_level2_level3": n12,
+  "dark_level2_level4": n12,
+  "dark_level3_level2": n12,
+  "dark_level3_level3": n12,
+  "dark_level3_level4": n12,
+  "dark_level4": n12,
+  "dark_black_level2_level2_level2": n12,
+  "dark_black_level2_level2_level3": n12,
+  "dark_black_level2_level2_level4": n12,
+  "dark_black_level2_level3": n12,
+  "dark_black_level2_level4": n12,
+  "dark_black_level3_level2": n12,
+  "dark_black_level3_level3": n12,
+  "dark_black_level3_level4": n12,
+  "dark_black_level4": n12,
+  "light_active": n13,
+  "light_active_level2": n14,
+  "light_active_level2_level2": n15,
+  "light_active_level3": n15,
+  "light_active_level2_level2_level2": n16,
+  "light_active_level2_level2_level3": n16,
+  "light_active_level2_level2_level4": n16,
+  "light_active_level2_level3": n16,
+  "light_active_level2_level4": n16,
+  "light_active_level3_level2": n16,
+  "light_active_level3_level3": n16,
+  "light_active_level3_level4": n16,
+  "light_active_level4": n16,
+  "light_red": n17,
+  "light_red_level2": n18,
+  "light_red_level2_level2": n19,
+  "light_red_level2_level3": n19,
+  "light_red_level2_level4": n19,
+  "light_red_level3": n19,
+  "light_red_level4": n19,
+  "light_yellow": n20,
+  "light_yellow_level2": n21,
+  "light_yellow_level2_level2": n22,
+  "light_yellow_level2_level3": n22,
+  "light_yellow_level2_level4": n22,
+  "light_yellow_level3": n22,
+  "light_yellow_level4": n22,
+  "light_green": n23,
+  "light_green_level2": n24,
+  "light_green_level2_level2": n25,
+  "light_green_level2_level3": n25,
+  "light_green_level2_level4": n25,
+  "light_green_level3": n25,
+  "light_green_level4": n25,
+  "dark_accent": n26,
+  "dark_accent_level2": n27,
+  "dark_accent_level2_level2": n28,
+  "dark_accent_level2_level3": n28,
+  "dark_accent_level2_level4": n28,
+  "dark_accent_level3": n28,
+  "dark_accent_level4": n28,
+  "dark_brand": n29,
+  "dark_brand_level2": n29,
+  "dark_brand_level2_level2": n29,
+  "dark_brand_level2_level2_level2": n29,
+  "dark_brand_level2_level2_level3": n29,
+  "dark_brand_level2_level2_level4": n29,
+  "dark_brand_level2_level3": n29,
+  "dark_brand_level2_level4": n29,
+  "dark_brand_level3": n29,
+  "dark_brand_level3_level2": n29,
+  "dark_brand_level3_level3": n29,
+  "dark_brand_level3_level4": n29,
+  "dark_brand_level4": n29,
+  "dark_active": n30,
+  "dark_active_level2": n31,
+  "dark_active_level2_level2": n32,
+  "dark_active_level3": n32,
+  "dark_active_level2_level2_level2": n33,
+  "dark_active_level2_level2_level3": n33,
+  "dark_active_level2_level2_level4": n33,
+  "dark_active_level2_level3": n33,
+  "dark_active_level2_level4": n33,
+  "dark_active_level3_level2": n33,
+  "dark_active_level3_level3": n33,
+  "dark_active_level3_level4": n33,
+  "dark_active_level4": n33,
+  "dark_red": n34,
+  "dark_red_level2": n35,
+  "dark_red_level2_level2": n36,
+  "dark_red_level2_level3": n36,
+  "dark_red_level2_level4": n36,
+  "dark_red_level3": n36,
+  "dark_red_level4": n36,
+  "dark_yellow": n37,
+  "dark_yellow_level2": n38,
+  "dark_yellow_level2_level2": n39,
+  "dark_yellow_level2_level3": n39,
+  "dark_yellow_level2_level4": n39,
+  "dark_yellow_level3": n39,
+  "dark_yellow_level4": n39,
+  "dark_green": n40,
+  "dark_green_level2": n41,
+  "dark_green_level2_level2": n42,
+  "dark_green_level2_level3": n42,
+  "dark_green_level2_level4": n42,
+  "dark_green_level3": n42,
+  "dark_green_level4": n42,
+}

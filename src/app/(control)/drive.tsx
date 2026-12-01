@@ -136,7 +136,7 @@ export default function Drive() {
     <View flex={1} bg="video" overflow="hidden">
       <MjpegView url={videoUrl(FEED_TOPIC[feed])} colorize={feed === "depth" ? "depth" : undefined} />
 
-      <XStack position="absolute" t={EDGE} l={EDGE} r={EDGE} items="flex-start" gap="2.5" zIndex={2} pointerEvents="box-none">
+      <XStack position="absolute" t={EDGE} l={EDGE} r={EDGE} items="flex-start" gap="2.5" z={2} pointerEvents="box-none">
         <ChipGroup
           a11yLabel="Camera feed"
           value={feed}
@@ -191,7 +191,7 @@ export default function Drive() {
             rounded="xl"
             bg={GLASS}
             borderWidth={1}
-            borderColor={armOpen ? accent : GLASS_BORDER}
+            borderColor={armOpen ? "accent-background" : GLASS_BORDER}
             role="button"
             aria-label="Arm controls"
             aria-expanded={armOpen}
@@ -207,7 +207,7 @@ export default function Drive() {
       </XStack>
 
       {savedNotice ? (
-        <XStack position="absolute" t={84} l={0} r={0} justify="center" zIndex={1} pointerEvents="none">
+        <XStack position="absolute" t={84} l={0} r={0} justify="center" z={1} pointerEvents="none">
           <View theme="accent" h={40} px="3.5" justify="center" rounded="lg" bg="background">
             <Text fontSize="sm" fontWeight="500">
               Rest pose saved from the arm’s current position
@@ -299,7 +299,7 @@ export default function Drive() {
           bg="rgba(10, 11, 14, 0.94)"
           borderWidth={1}
           borderColor="rgba(255, 255, 255, 0.12)"
-          zIndex={3}
+          z={3}
           aria-label="Arm controls"
         >
           <XStack items="center" justify="space-between">
@@ -376,7 +376,7 @@ function RestButton({ status, onRest, disabled }: { status: ArmStatus; onRest: (
 
 function SaveRestDialog({ pose, onCancel, onSave }: { pose: [number, number][] | null; onCancel: () => void; onSave: () => void }) {
   return (
-    <YStack theme="dark" position="absolute" t={0} l={0} r={0} b={0} items="center" justify="center" bg="rgba(5, 6, 8, 0.9)" zIndex={3}>
+    <YStack theme="dark" position="absolute" t={0} l={0} r={0} b={0} items="center" justify="center" bg="rgba(5, 6, 8, 0.9)" z={3}>
       <YStack w={420} gap="4" p="5" rounded="2xl" bg="color-2" borderWidth={1} borderColor="border-color" role="dialog" aria-label="Save rest pose">
         <Text fontSize="xl" fontWeight="600">
           Use this pose as rest?
@@ -431,7 +431,7 @@ function Readout({ label, value }: { label: string; value: string }) {
 function StoppedOverlay({ onResume }: { onResume: () => void }) {
   const { stop } = usePalette();
   return (
-    <YStack theme="dark" position="absolute" t={0} l={0} r={0} b={0} items="center" justify="center" bg="rgba(5, 6, 8, 0.86)" zIndex={4} role="alert">
+    <YStack theme="dark" position="absolute" t={0} l={0} r={0} b={0} items="center" justify="center" bg="rgba(5, 6, 8, 0.86)" z={4} role="alert">
       <YStack w={460} items="center" gap="3.5" p="8" rounded="3xl" bg="color-2" borderWidth={1} borderColor="border-color">
         <View w={64} h={64} rounded="full" items="center" justify="center" bg="color-1">
           <StopIcon size={32} color={stop} />

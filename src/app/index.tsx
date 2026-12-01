@@ -135,7 +135,7 @@ function PortsLink({ onPress }: { onPress: () => void }) {
   const { accent } = usePalette();
   return (
     <View h={44} px="3" justify="center" rounded="lg" role="button" aria-label="Edit ports" onPress={onPress}>
-      <Text fontSize="sm" fontWeight="600" color={accent}>
+      <Text fontSize="sm" fontWeight="600" color="accent-background">
         Edit ports
       </Text>
     </View>
@@ -203,7 +203,7 @@ function CheckRow({ label, check, checking }: { label: string; check: Check; che
         justify="center"
         bg={check.state === "ok" ? "background" : "transparent"}
         borderWidth={check.state === "ok" ? 0 : 2}
-        borderColor={check.state === "fail" ? "stop-text" : "border-color"}
+        borderColor={check.state === "fail" ? "stop-400" : "border-color"}
       >
         {check.state === "ok" ? (
           <Text fontSize="xs" fontWeight="700" color="color">
@@ -214,7 +214,7 @@ function CheckRow({ label, check, checking }: { label: string; check: Check; che
       <Text flex={1} fontSize="base">
         {label}
       </Text>
-      <Mono fontSize="sm" color={check.state === "fail" ? "stop-text" : "color"} opacity={check.state === "fail" ? 1 : 0.68}>
+      <Mono fontSize="sm" color={check.state === "fail" ? "stop-400" : "color"} opacity={check.state === "fail" ? 1 : 0.68}>
         {check.state === "pending" ? (checking ? "Checking…" : "Not checked") : check.detail}
       </Mono>
     </XStack>

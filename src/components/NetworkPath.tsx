@@ -98,7 +98,7 @@ export function NetworkPath() {
 
       <XStack flex={1} />
 
-      <Text fontSize="sm" color={status === 'connected' ? 'color' : 'stop-text'} opacity={status === 'connected' ? 0.85 : 1}>
+      <Text fontSize="sm" color={status === 'connected' ? 'color' : 'stop-400'} opacity={status === 'connected' ? 0.85 : 1}>
         {route}
       </Text>
       <Mono fontSize="sm" opacity={0.6}>

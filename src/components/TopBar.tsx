@@ -85,12 +85,12 @@ export function TopBar() {
         px="4"
         rounded="full"
         borderWidth={1}
-        borderColor={online ? accent : 'border-color'}
+        borderColor={online ? "accent-background" : 'border-color'}
         role="button"
         aria-label={`${STATUS_LABEL[status]}. Connection settings`}
         onPress={openSettings}
       >
-        <View w={8} h={8} rounded="full" bg={online ? accent : 'stop-text'} />
+        <View w={8} h={8} rounded="full" bg={online ? "accent-background" : 'stop-400'} />
         <Text fontSize="sm" fontWeight="500" color="color">
           {STATUS_LABEL[status]}
         </Text>
@@ -107,7 +107,7 @@ export function TopBar() {
         h={48}
         px="5"
         rounded="xl"
-        bg="stop"
+        bg="stop-700"
         scale="press:0.97"
         role="button"
         aria-label="Stop all motion"

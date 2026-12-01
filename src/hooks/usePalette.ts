@@ -8,6 +8,6 @@ export function usePalette() {
     accent: val('accent-background', '#3690F7'),
     ink: val('color', '#E7E9ED'),
     surface: val('background', '#111318'),
-    stop: val('stop-text', '#FB923C'),
+    stop: val('stop-400', '#fb923c'),
   }
 }

@@ -1,9 +1,11 @@
 import { animations } from '@tamagui/config/animations-reanimated'
 import { createSystemFont, createV6Config, withTailwindTypeScale } from '@tamagui/config/v6-base'
 import { createTamagui } from 'tamagui'
-import { themes, tokens } from './themes'
 
-const v6 = createV6Config({ themes, colorTokens: tokens.color })
+import { colorTokens } from './src/theme/palettes'
+import { themes } from './themes'
+
+const v6 = createV6Config({ themes, colorTokens })
 
 export const tamaguiConfig = createTamagui({
   ...v6,
@@ -20,5 +22,5 @@ export default tamaguiConfig
 export type Conf = typeof tamaguiConfig
 
 declare module 'tamagui' {
-  interface TamaguiCustomConfig extends Conf { }
+  interface TamaguiCustomConfig extends Conf {}
 }

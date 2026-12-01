@@ -132,7 +132,7 @@ export default function Sensors() {
               Servos
             </Text>
             <XStack items="center" gap="2">
-              <View w={8} h={8} rounded="full" bg={servos?.servo_state.length === SERVO_COUNT ? "accent-background" : "stop-text"} theme="accent" />
+              <View w={8} h={8} rounded="full" bg={servos?.servo_state.length === SERVO_COUNT ? "accent-background" : "stop-400"} theme="accent" />
               <Text fontSize="sm" opacity={0.85}>
                 {servos ? `${servos.servo_state.length} of ${SERVO_COUNT} reporting · pulse 0–1000` : "Waiting for servo states"}
               </Text>
@@ -163,7 +163,7 @@ export default function Sensors() {
                     <Text fontSize="sm" opacity={0.68}>
                       {servo.name}
                     </Text>
-                    <Mono fontSize="base" color={value === undefined ? "stop-text" : "color"}>
+                    <Mono fontSize="base" color={value === undefined ? "stop-400" : "color"}>
                       {value ?? "—"}
                     </Mono>
                   </XStack>
@@ -204,7 +204,7 @@ function LegCard({ leg, servoById }: { leg: Leg; servoById: Map<number, { positi
               <Text fontSize="xs" opacity={0.68}>
                 {PARTS[i]}
               </Text>
-              <Mono fontSize="base" color={value === undefined ? "stop-text" : "color"}>
+              <Mono fontSize="base" color={value === undefined ? "stop-400" : "color"}>
                 {value ?? "—"}
               </Mono>
             </YStack>

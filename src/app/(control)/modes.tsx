@@ -156,7 +156,7 @@ export default function Modes() {
             One runs at a time. Drive controls lock while it runs, and STOP ends it.
           </Muted>
           {error ? (
-            <Text fontSize="sm" color="stop-text">
+            <Text fontSize="sm" color="stop-400">
               {error}
             </Text>
           ) : null}
@@ -184,7 +184,7 @@ export default function Modes() {
         <StatusPill label={statusLabel} active={running || mode.kind === "trajectory"} />
         <View flex={1} />
         {error ? (
-          <Text maxW={360} fontSize="sm" color="stop-text" numberOfLines={2}>
+          <Text maxW={360} fontSize="sm" color="stop-400" numberOfLines={2}>
             {error}
           </Text>
         ) : null}
@@ -322,7 +322,7 @@ function IconTile({ kind }: { kind: ModeId }) {
   const { accent } = usePalette();
   return (
     <View w={48} h={48} rounded="lg" items="center" justify="center" bg="color-1" borderWidth={1} borderColor="border-color">
-      <ModeIcon kind={kind} color={accent} />
+      <ModeIcon kind={kind} color="accent-background" />
     </View>
   );
 }
@@ -330,9 +330,9 @@ function IconTile({ kind }: { kind: ModeId }) {
 function StatusPill({ label, active }: { label: string; active: boolean }) {
   const { accent } = usePalette();
   return (
-    <XStack h={32} items="center" gap="2" px="3.5" rounded="full" borderWidth={1} borderColor={active ? accent : "stop-text"} role="status">
-      <View w={8} h={8} rounded="full" bg={active ? accent : "stop-text"} />
-      <Text fontSize="sm" fontWeight="600" color={active ? accent : "stop-text"}>
+    <XStack h={32} items="center" gap="2" px="3.5" rounded="full" borderWidth={1} borderColor={active ? "accent-background" : "stop-400"} role="status">
+      <View w={8} h={8} rounded="full" bg={active ? "accent-background" : "stop-400"} />
+      <Text fontSize="sm" fontWeight="600" color={active ? "accent-background" : "stop-400"}>
         {label}
       </Text>
     </XStack>

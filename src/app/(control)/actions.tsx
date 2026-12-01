@@ -145,7 +145,7 @@ function ActionTile({ action, active, disabled, onPress }: { action: Action; act
           {action.name}
         </Text>
         {active ? (
-          <Text fontSize="sm" fontWeight="500" color={accent}>
+          <Text fontSize="sm" fontWeight="500" color="accent-background">
             Running
           </Text>
         ) : null}
@@ -182,7 +182,7 @@ function StatusBar({ running, onStop }: { running: Action | null; onStop: () => 
 
   return (
     <XStack theme="level2" h={88} items="center" gap="5" pl="6" pr="4" rounded="2xl" bg="background" borderWidth={1} borderColor="accent-background" role="status">
-      <ActivityIndicator size="large" color={accent} />
+      <ActivityIndicator size="large" color="accent-background" />
       <YStack w={220} gap="1">
         <PanelTitle>Now running</PanelTitle>
         <Text fontSize="xl" fontWeight="600" numberOfLines={1}>
@@ -199,14 +199,14 @@ function StatusBar({ running, onStop }: { running: Action | null; onStop: () => 
         px="5"
         rounded="xl"
         borderWidth={1}
-        borderColor="stop-text"
+        borderColor="stop-400"
         scale="press:0.98"
         role="button"
         aria-label="Stop action"
         onPress={onStop}
       >
         <SquareStopIcon size={18} color={stop} />
-        <Text fontSize="base" fontWeight="600" color="stop-text">
+        <Text fontSize="base" fontWeight="600" color="stop-400">
           Stop action
         </Text>
       </XStack>
