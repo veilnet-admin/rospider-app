@@ -217,8 +217,11 @@ export class JointFollower {
   // a long move (Rest) still running: the wheels wait for it, through a fresh reading too
   private busyUntil = 0
 
-  // where the arm is: read before the wheels move it
+  // where the arm is: read before the wheels move it. A move remembered as going somewhere
+  // else is forgotten: the robot moved the arm meanwhile (its stop routine sets a pose)
   seed(at: JointAngles) {
+    const move = this.move
+    if (move && KEYS.some((k) => Math.abs(move.to[k] - at[k]) > DEG_PER_PULSE)) this.move = null
     this.target = { ...at }
     this.commanded = { ...at }
     this.sent = Object.fromEntries(KEYS.map((k) => [k, pulseOf(at[k])])) as Record<JointKey, number>
@@ -252,19 +255,17 @@ export class JointFollower {
   halt(dtMs: number): FollowerMoves | null {
     this.elapse(dtMs)
     const move = this.move
-    if (!this.commanded || !this.sent || !move || this.clock >= move.end) {
+    if (!move || this.clock >= move.end) {
       this.hold()
       return null
     }
+    // even while the arm is being read afresh: the move runs on regardless
     const at = this.where()
     this.move = null
     this.busyUntil = 0
-    this.commanded = at
+    this.seed(at)
     this.version += 1
-    this.target = { ...at }
-    const moves: [number, number][] = JOINTS.map((j) => [j.servo, pulseOf(at[j.key])])
-    for (const [servo, pulse] of moves) this.sent[JOINTS.find((j) => j.servo === servo)!.key] = pulse
-    return { moves, duration: MOVE_S }
+    return { moves: JOINTS.map((j) => [j.servo, pulseOf(at[j.key])]), duration: MOVE_S }
   }
 
   // a wheel turned: the angle it may have, or null while the arm is unknown or busy
@@ -296,23 +297,32 @@ export class JointFollower {
     this.commanded = next
     const moves: [number, number][] = []
     let largest = 0
-    // a servo whose goal is unchanged carries on with the move it has
+    // nothing new to send: every servo carries on with the move it has
+    if (JOINTS.every((j) => pulseOf(next[j.key]) === sent[j.key])) return null
+    // else every servo still on its way is sent again with the rest, so all of them move
+    // along the one timed, checked line
     for (const j of JOINTS) {
       const pulse = pulseOf(next[j.key])
-      if (pulse === sent[j.key]) continue
+      const travel = Math.abs(angleOf(pulse) - from[j.key])
+      if (pulse === sent[j.key] && travel <= DEG_PER_PULSE / 2) continue
       moves.push([j.servo, pulse])
-      largest = Math.max(largest, Math.abs(angleOf(pulse) - from[j.key]))
+      largest = Math.max(largest, travel)
       sent[j.key] = pulse
     }
-    if (!moves.length) return null
     // a late tick, or a servo still on its way, asks for a longer move, never a faster one
     const duration = Math.max(MOVE_S, largest / MAX_DEG_PER_S)
     this.move = { from, to: next, start: this.clock, end: this.clock + duration * 1000 }
     return { moves, duration }
   }
 
-  private elapse(dtMs: number) {
+  // time passing without a tick: the wheels were off, and the servos kept moving
+  elapse(dtMs: number) {
     this.clock += Math.min(Math.max(0, dtMs), MAX_ELAPSE_MS)
+  }
+
+  // where the servos are now, part way along a move or where they were told to go
+  position(): JointAngles {
+    return this.where()
   }
 
   // where the servos are: part way along the last move while it runs, else where they were told

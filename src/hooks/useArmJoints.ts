@@ -18,6 +18,8 @@ export function useArmJoints(session: RobotSession, active: boolean) {
   const { robot, bridge } = session
   // cleared and read afresh each time the wheels come on, for whichever robot is on screen
   const [follower] = useState(() => new JointFollower())
+  // when the wheels last went off: the servos kept moving meanwhile
+  const [offAt] = useState(() => ({ at: performance.now() }))
   // each time the wheels come on is a new reading of the arm: what belongs to an earlier
   // one is not shown
   const reading = useMemo(() => ({ session, active }), [session, active])
@@ -38,6 +40,7 @@ export function useArmJoints(session: RobotSession, active: boolean) {
   useEffect(() => {
     if (!active) return
     // read where the arm is each time the wheels come on: something else may have moved it
+    follower.elapse(performance.now() - offAt.at)
     follower.clear()
     let done = false
     const unsubscribe = bridge.subscribe(ARM.statesTopic, ARM.statesType, (msg: ServoStateList) => {
@@ -78,14 +81,17 @@ export function useArmJoints(session: RobotSession, active: boolean) {
       clearInterval(timer)
       unsubscribe()
       // the wheels went off: on a STOP or a failing link the arm stops where it has got to
+      const now = performance.now()
       if (controlsBlocked(session.getState())) {
-        const out = follower.halt(performance.now() - last)
+        const out = follower.halt(now - last)
         if (out) robot.setServos(out.moves, out.duration)
       } else {
+        follower.elapse(now - last)
         follower.hold()
       }
+      offAt.at = now
     }
-  }, [active, bridge, robot, session, follower, reading])
+  }, [active, bridge, robot, session, follower, reading, offAt])
 
   const note: ArmNote = angles
     ? restBlocked === reading
@@ -113,9 +119,9 @@ export function useArmJoints(session: RobotSession, active: boolean) {
     // back to the stowed pose, unless the way there passes through the body or legs; the
     // wheels wait for the move
     rest() {
-      const from = follower.commanded
-      if (!from) return
-      if (!pathSafe(from, HOME_ANGLES)) {
+      if (!follower.commanded) return
+      // the way the servos will go: from where they are now, part way along a move or not
+      if (!pathSafe(follower.position(), HOME_ANGLES)) {
         setRestBlocked(reading)
         return
       }

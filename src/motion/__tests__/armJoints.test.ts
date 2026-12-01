@@ -265,6 +265,80 @@ describe('JointFollower', () => {
     expect(f.halt(0)).toBeNull()
   })
 
+  it('has nothing to stop once a Rest has run its course', () => {
+    const f = new JointFollower()
+    f.seed({ ...HOME_ANGLES, base: 60 })
+    f.settle(HOME_ANGLES, 1500)
+    for (let t = 0; t < 1500; t += 100) f.tick(100)
+    expect(f.halt(0)).toBeNull()
+  })
+
+  it('stops a Rest while the arm is being read afresh', () => {
+    const f = new JointFollower()
+    f.seed({ ...HOME_ANGLES, base: 60 })
+    f.settle(HOME_ANGLES, 1500)
+    for (let t = 0; t < 750; t += 150) f.tick(150)
+    f.clear()
+    const out = f.halt(0)!
+    expect(out.moves).toContainEqual([19, pulseOf(30)])
+    expect(f.commanded?.base).toBeCloseTo(30)
+  })
+
+  it('keeps time while the wheels are off, so a finished move is not stopped half way', () => {
+    const f = new JointFollower()
+    f.seed({ ...HOME_ANGLES, base: 60 })
+    f.settle(HOME_ANGLES, 1500)
+    f.tick(200)
+    // off for a while: the servos finish the Rest meanwhile
+    f.clear()
+    f.elapse(3000)
+    f.seed(HOME_ANGLES)
+    expect(f.halt(0)).toBeNull()
+    expect(f.setTarget('base', 10)).toBe(10)
+  })
+
+  it('believes a fresh reading over a move it remembers going elsewhere', () => {
+    const f = new JointFollower()
+    f.seed(at)
+    f.setTarget('base', 60)
+    f.tick(100)
+    // the robot moved the arm while the wheels were off (its stop routine sets a pose)
+    f.clear()
+    f.seed({ ...at, base: -30 })
+    expect(f.halt(0)).toBeNull()
+    expect(f.position().base).toBe(-30)
+  })
+
+  it('tells where the servos are part way along a move', () => {
+    const f = new JointFollower()
+    f.seed(at)
+    f.setTarget('base', 36)
+    f.tick(200)
+    f.elapse(100)
+    expect(f.position().base).toBeCloseTo(18)
+  })
+
+  it('moves every servo still on its way with the one move it checked, under the cap', () => {
+    const up = { ...HOME_ANGLES, shoulder: 0, elbow: 0, wrist: 0 }
+    const f = new JointFollower()
+    f.seed(up)
+    f.setTarget('base', 36)
+    const a = f.tick(200)!
+    // 20 ms on, only the roll wheel turns: the base, still on its way, is sent again with it
+    f.setTarget('roll', 3)
+    const b = f.tick(20)!
+    expect(b.moves.map(([servo]) => servo)).toContain(19)
+    const baseAtB = 36 * (0.02 / a.duration)
+    const baseB = angleOf(b.moves.find(([servo]) => servo === 19)![1])
+    expect((baseB - baseAtB) / b.duration).toBeLessThanOrEqual(MAX_DEG_PER_S + 1)
+    // 100 ms later the base wheel moves on: timed from where the base really is
+    f.setTarget('base', 72)
+    const c = f.tick(100)!
+    const baseAtC = baseAtB + (baseB - baseAtB) * Math.min(1, 0.1 / b.duration)
+    const baseC = angleOf(c.moves.find(([servo]) => servo === 19)![1])
+    expect((baseC - baseAtC) / c.duration).toBeLessThanOrEqual(MAX_DEG_PER_S + 1)
+  })
+
   it('stops where it is when told to hold, and forgets the arm when cleared', () => {
     const f = new JointFollower()
     f.seed(at)
