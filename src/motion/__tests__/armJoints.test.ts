@@ -348,9 +348,25 @@ describe('JointFollower', () => {
     expect(out.moves).toContainEqual([19, pulseOf(18)])
   })
 
+  it('checks the way home from where the servos are, not where they were sent', () => {
+    const f = new JointFollower()
+    f.since(1000)
+    f.seed({ base: angleOf(93), shoulder: angleOf(378), elbow: angleOf(283), wrist: angleOf(90), roll: angleOf(244) })
+    f.setTarget('shoulder', 6)
+    f.setTarget('wrist', -109)
+    f.tick(f.since(1200))
+    // from where they were sent the way home is clear; from where they have got to, it is not
+    expect(pathSafe(f.commanded!, HOME_ANGLES)).toBe(true)
+    expect(f.rest(1300, 1500)).toBe(false)
+  })
+
+  it('has no Rest before the arm has been read', () => {
+    expect(new JointFollower().rest(0, 1500)).toBe(false)
+  })
+
   it('refuses a Rest whose way home passes through the body or legs', () => {
     const f = new JointFollower()
-    f.since(0)
+    f.since(1)
     // swung right round and folded: safe here, but the straight way home cuts through the body
     const folded = fromPulses([0, 325, 0, 50, 500])
     expect(isSafe(folded)).toBe(true)

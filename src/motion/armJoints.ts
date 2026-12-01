@@ -238,7 +238,7 @@ export class JointFollower {
   }
 
   // Rest pressed at wall time `nowMs`: back to the stowed pose over `ms`, checked from where
-  // the servos are that moment. False, and nothing changed, when the way home would go
+  // the servos are that moment. False, commanding nothing, when the way home would go
   // further into the body, the legs or the floor; the caller sends the move on true.
   rest(nowMs: number, ms: number) {
     if (!this.commanded) return false
