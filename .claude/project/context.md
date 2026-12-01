@@ -27,14 +27,20 @@ writing a profile.
   own control screens. One robot is driven at a time.
 - Dashboard tiles stream live, low-resolution video.
 - Motion is smooth: driving and the arm are shaped and rate-limited in the app.
+- The Spider's arm is driven in Arm mode, from a target the app holds; Rest returns it to the
+  robot's own stowed pose (no saved rest pose).
+- The battery warning starts at 10.5 V.
+- Theme colours come from src/theme/palettes.ts through Tamagui's theme builder
+  (`themes.input.ts` generates `themes.ts`).
 - The UI is designed as an Artifact mock-up and approved before it is built.
 
 ## Invariants (verify every run)
 
 1. Never call `/ros_robot_controller/bus_servo/get_state` on any robot. An unanswered read hangs the
    motor driver until the robot is rebooted.
-2. Never leave a robot moving: leaving a control screen, backgrounding the app, a lost link and
-   STOP all end walking or driving.
+2. Never leave a robot moving: leaving a control screen, backgrounding the app, a failing link
+   and STOP all end walking or driving. The ROSOrin keeps its last velocity until told otherwise
+   and has no timeout of its own, so the app tells it to stop on the first missed link probe.
 3. STOP is reachable on every screen; STOP ALL on the dashboard stops every connected robot.
 4. A mode the app enters is kept alive by heartbeats only while the app is connected; the robot
    exits it on its own when they stop.

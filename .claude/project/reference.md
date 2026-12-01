@@ -3,9 +3,15 @@
 ## Layout
 
 - `src/app/`: expo-router routes only (screens and `_layout.tsx` navigators).
-- `src/ros/`: rosbridge client, robot profiles, the fleet and per-robot sessions.
-- `src/motion/`: pure input shaping and arm-target logic.
-- `src/hooks/`, `src/components/`: hooks and UI building blocks.
+- `src/ros/`: rosbridge client (`rosbridge.ts`), robot profiles (`profiles.ts`), commands
+  (`commands.ts`), one robot's session (`session.ts`), the fleet (`fleet.ts`, `fleetStore.ts`,
+  `fleetStorage.ts`), the React glue (`FleetProvider.tsx`), the add checks (`probe.ts`) and
+  readings (`telemetry.ts`).
+- `src/motion/`: pure input shaping (`shaping.ts`), the arm target (`armTarget.ts`) and the arm
+  loop (`armDriver.ts`).
+- `src/components/fleet/`, `src/components/drive/`: the fleet cards and the Drive overlays;
+  `src/hooks/`, `src/components/`: shared hooks and UI building blocks.
+- `src/theme/palettes.ts`, `themes.input.ts`: the colour source for `themes.ts`.
 - `themes.ts`, `tamagui.config.ts`: Tamagui theme (exported from tamagui.dev/theme) and config.
 - `plugins/withReleaseSigning.js`, `credentials/`: release signing.
 - `android/` is generated (Continuous Native Generation): never edited by hand.
@@ -25,15 +31,21 @@
 | baseline | arm step response on the spider (below) |
 
 Dependencies: `npx expo install <pkg>` (SDK-compatible versions), `npx expo install --fix`,
-`npx expo-doctor`. All `@tamagui/*` packages stay on one version.
+`npx expo-doctor`. All `@tamagui/*` packages stay on one version. ESLint stays on 9 until
+eslint-plugin-react loads under 10. After changing a palette, regenerate the theme:
+`pnpm exec tamagui generate-themes ./themes.input.ts ./themes.ts`.
+
+On-device iteration: `cd android && ./gradlew installDebug -PreactNativeArchitectures=arm64-v8a`,
+`adb reverse tcp:8081 tcp:8081`, then `npx expo start`. The debug and release builds are signed
+differently: switching uninstalls the other and clears its saved robots.
 
 ## Areas
 
 | Area | Code | Tests |
 |---|---|---|
-| Connection | `src/ros/rosbridge.ts`, fleet and session providers | `src/ros/__tests__/` |
-| Profiles | `src/ros/profiles/` | `src/ros/__tests__/` |
-| Motion | `src/motion/`, `src/hooks/useArm.ts` | `src/motion/__tests__/` |
+| Connection | `src/ros/` but `profiles.ts` | `src/ros/__tests__/` |
+| Profiles | `src/ros/profiles.ts` | `src/ros/__tests__/profiles.test.ts` |
+| Motion | `src/motion/`, `src/hooks/useArmControl.ts`, `src/app/robot/[id]/drive.tsx` | `src/motion/__tests__/` |
 | Screens | `src/app/`, `src/components/` | typecheck, on-device run |
 
 ## Baseline
