@@ -216,6 +216,8 @@ export class JointFollower {
   private move: Move | null = null
   // a long move (Rest) still running: the wheels wait for it, through a fresh reading too
   private busyUntil = 0
+  // the wall time (ms) the clock was last brought up to; 0 before the first time
+  private wallAt = 0
 
   // where the arm is: read before the wheels move it. A move remembered as going somewhere
   // else is forgotten: the robot moved the arm meanwhile (its stop routine sets a pose)
@@ -313,6 +315,14 @@ export class JointFollower {
     const duration = Math.max(MOVE_S, largest / MAX_DEG_PER_S)
     this.move = { from, to: next, start: this.clock, end: this.clock + duration * 1000 }
     return { moves, duration }
+  }
+
+  // the wall time (ms) passed since this was last asked, for the next tick, halt or elapse;
+  // the servos keep moving with or without ticks
+  since(nowMs: number) {
+    const dt = this.wallAt ? nowMs - this.wallAt : 0
+    this.wallAt = nowMs
+    return dt
   }
 
   // time passing without a tick: the wheels were off, and the servos kept moving

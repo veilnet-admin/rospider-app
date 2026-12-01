@@ -16,10 +16,10 @@ export type ArmNote = 'reading' | 'no-reading' | 'rest-blocked' | null
 // Runs the Spider's arm from its thumbwheels while `active`: each wheel sets one joint's angle.
 export function useArmJoints(session: RobotSession, active: boolean) {
   const { robot, bridge } = session
-  // cleared and read afresh each time the wheels come on, for whichever robot is on screen
-  const [follower] = useState(() => new JointFollower())
-  // when the wheels last went off: the servos kept moving meanwhile
-  const [offAt] = useState(() => ({ at: performance.now() }))
+  // one follower a robot, read afresh each time the wheels come on
+  const { follower } = useMemo(() => ({ session, follower: new JointFollower() }), [session])
+  // the time since the follower's clock was last brought up to now
+  const catchUp = () => follower.since(performance.now())
   // each time the wheels come on is a new reading of the arm: what belongs to an earlier
   // one is not shown
   const reading = useMemo(() => ({ session, active }), [session, active])
@@ -40,12 +40,11 @@ export function useArmJoints(session: RobotSession, active: boolean) {
   useEffect(() => {
     if (!active) return
     // read where the arm is each time the wheels come on: something else may have moved it
-    follower.elapse(performance.now() - offAt.at)
+    follower.elapse(catchUp())
     follower.clear()
     let done = false
     const unsubscribe = bridge.subscribe(ARM.statesTopic, ARM.statesType, (msg: ServoStateList) => {
-      // a Rest pressed before the reading came already told the arm where it is going
-      if (done || follower.target) return
+      if (done) return
       const at = new Map(msg.servo_state.map((s) => [s.id, s.position]))
       if (!JOINTS.every((j) => at.has(j.servo))) return
       done = true
@@ -56,12 +55,9 @@ export function useArmJoints(session: RobotSession, active: boolean) {
     const timeout = setTimeout(() => {
       if (!follower.target) setTimedOut(reading)
     }, READ_TIMEOUT_MS)
-    let last = performance.now()
     let version = follower.version
     const timer = setInterval(() => {
-      const now = performance.now()
-      const dt = now - last
-      last = now
+      const dt = catchUp()
       // a STOP or a failing link stops the arm, part way along a Rest if it is on one
       if (controlsBlocked(session.getState())) {
         const out = follower.halt(dt)
@@ -81,17 +77,17 @@ export function useArmJoints(session: RobotSession, active: boolean) {
       clearInterval(timer)
       unsubscribe()
       // the wheels went off: on a STOP or a failing link the arm stops where it has got to
-      const now = performance.now()
       if (controlsBlocked(session.getState())) {
-        const out = follower.halt(now - last)
+        const out = follower.halt(catchUp())
         if (out) robot.setServos(out.moves, out.duration)
       } else {
-        follower.elapse(now - last)
+        follower.elapse(catchUp())
         follower.hold()
       }
-      offAt.at = now
     }
-  }, [active, bridge, robot, session, follower, reading, offAt])
+    // catchUp only uses `follower`, which is in the list
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, bridge, robot, session, follower, reading])
 
   const note: ArmNote = angles
     ? restBlocked === reading
@@ -119,8 +115,9 @@ export function useArmJoints(session: RobotSession, active: boolean) {
     // back to the stowed pose, unless the way there passes through the body or legs; the
     // wheels wait for the move
     rest() {
-      if (!follower.commanded) return
-      // the way the servos will go: from where they are now, part way along a move or not
+      if (!follower.commanded || controlsBlocked(session.getState())) return
+      // the way the servos will go: from where they are this moment, part way along a move or not
+      follower.elapse(catchUp())
       if (!pathSafe(follower.position(), HOME_ANGLES)) {
         setRestBlocked(reading)
         return

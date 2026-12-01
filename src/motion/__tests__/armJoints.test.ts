@@ -297,6 +297,30 @@ describe('JointFollower', () => {
     expect(f.setTarget('base', 10)).toBe(10)
   })
 
+  it('keeps the move it remembers when a fresh reading agrees with it, so STOP can still stop it', () => {
+    const f = new JointFollower()
+    f.seed({ ...HOME_ANGLES, base: 60 })
+    f.settle(HOME_ANGLES, 1500)
+    for (let t = 0; t < 300; t += 100) f.tick(100)
+    // the wheels go off and on; the robot reports where Rest is sending the arm
+    f.clear()
+    f.seed(HOME_ANGLES)
+    const out = f.halt(0)!
+    expect(out.moves).toContainEqual([19, pulseOf(48)])
+  })
+
+  it('stops every joint, quickly, where a halted move has got to', () => {
+    const from = { base: 60, shoulder: 20, elbow: -60, wrist: -40, roll: 30 }
+    const f = new JointFollower()
+    f.seed(from)
+    f.settle(HOME_ANGLES, 1000)
+    f.tick(500)
+    const out = f.halt(0)!
+    expect(out.duration).toBe(MOVE_S)
+    const half = Object.fromEntries(JOINTS.map((j) => [j.key, (from[j.key] + HOME_ANGLES[j.key]) / 2])) as JointAngles
+    expect(out.moves).toEqual(JOINTS.map((j) => [j.servo, pulseOf(half[j.key])]))
+  })
+
   it('believes a fresh reading over a move it remembers going elsewhere', () => {
     const f = new JointFollower()
     f.seed(at)
@@ -307,6 +331,12 @@ describe('JointFollower', () => {
     f.seed({ ...at, base: -30 })
     expect(f.halt(0)).toBeNull()
     expect(f.position().base).toBe(-30)
+  })
+
+  it('measures the wall time between asks, nothing before the first', () => {
+    const f = new JointFollower()
+    expect(f.since(1000)).toBe(0)
+    expect(f.since(1250)).toBe(250)
   })
 
   it('tells where the servos are part way along a move', () => {
