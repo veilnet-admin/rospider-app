@@ -50,11 +50,12 @@ export default function Modes() {
       if (next.kind === "lidar") await robot.setLidarBehavior(next, behavior);
       else if (next.kind !== "trajectory") await robot.setModeRunning(next, true);
       setRunningFor(next.kind !== "trajectory" ? next.id : null);
-      // the slider shows the default: make the robot's node agree, best-effort, and drop a
-      // value the slider may have sent while the mode started
+      // the slider shows the default: make the robot's node agree, best-effort. It goes
+      // through the slider's own throttle, which delivers its latest value last, so a value
+      // still queued from before cannot land after it
       if (next.kind === "color") {
         setTolerance(DEFAULT_TOLERANCE);
-        robot.setColorThreshold(next, DEFAULT_TOLERANCE).catch(() => {});
+        sendTolerance(next, DEFAULT_TOLERANCE);
       }
     } catch (e) {
       setError(`${next.name} did not start: ${e instanceof Error ? e.message : "unknown error"}`);
@@ -206,6 +207,8 @@ export default function Modes() {
                   step={0.05}
                   display={tolerance.toFixed(2)}
                   rangeLabels={["0.00", "1.00"]}
+                  // locked while a mode starts, so the default it ends on is what the robot runs
+                  disabled={busy !== null}
                   onChange={(v) => {
                     setTolerance(v);
                     sendTolerance(mode, v);

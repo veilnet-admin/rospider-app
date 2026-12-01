@@ -73,9 +73,10 @@ function shown(){var r=v.getBoundingClientRect(),iw=v.naturalWidth,ih=v.naturalH
 v.addEventListener('click',function(e){var r=shown(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;if(x<0||x>1||y<0||y>1)return;post({x:x,y:y})});
 v.onerror=function(){vFailed=true;post({error:true})};
 // a depth stream counts as missing only once the picture itself shows: on a lost link both
-// fail, and the picture's failure replaces this page
+// fail, and the picture's failure replaces this page. A picture that has not shown in 20 s
+// is a stalled stream, and the check gives up. (A multipart image need not fire 'load'.)
 var vFailed=false;
-if(d)d.onerror=function(){var t=setInterval(function(){if(vFailed){clearInterval(t);return}if(v.naturalWidth>0){clearInterval(t);post({overlayError:true})}},500)};
+if(d)d.onerror=function(){var n=0,t=setInterval(function(){n++;if(vFailed||n>40){clearInterval(t);return}if(v.naturalWidth>0){clearInterval(t);post({overlayError:true})}},500)};
 </script></body></html>`,
     [url, overlayUrl, fit]
   )

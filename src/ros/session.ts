@@ -64,6 +64,8 @@ export function streamUrl(
   return `${base}&width=${small.width}&height=${Math.round((small.width * camera.height) / camera.width)}&quality=${small.quality}`
 }
 
+export type CarryOver = { stopped?: boolean; pendingStop?: boolean; pendingExits?: ModeDef[] }
+
 export class RobotSession {
   readonly bridge: BridgeLike
   readonly robot: Robot
@@ -86,13 +88,20 @@ export class RobotSession {
   private pendingExits: ModeDef[] = []
   private disposed = false
 
-  // `stopped` carries a STOP over to a session that replaces another for the same robot
-  constructor(entry: RobotEntry, makeBridge: () => BridgeLike, options: { stopped?: boolean } = {}) {
+  // `options` carries over what a replaced session for the same robot still owed it (carryOver)
+  constructor(entry: RobotEntry, makeBridge: () => BridgeLike, options: CarryOver = {}) {
     this.entry = entry
     this.profile = PROFILES[entry.type]
     this.bridge = makeBridge()
     this.robot = createRobot(this.bridge, this.profile)
     this.state = { ...INITIAL_STATE, stopped: options.stopped ?? false }
+    this.pendingStop = options.pendingStop ?? false
+    this.pendingExits = [...(options.pendingExits ?? [])]
+  }
+
+  // what a session replacing this one must keep: a STOP, and what the robot has not heard
+  carryOver(): CarryOver {
+    return { stopped: this.state.stopped, pendingStop: this.pendingStop, pendingExits: [...this.pendingExits] }
   }
 
   getState = () => this.state
@@ -188,12 +197,27 @@ export class RobotSession {
   private standDown() {
     const mode = this.state.activeMode
     this.robot.stopAll()
-    if (this.state.status !== 'connected') {
+    // offline, or on a link that stopped answering though its socket is open: the robot may
+    // not hear this, so it is sent again once the robot answers
+    if (this.state.status !== 'connected' || !this.state.linkOk) {
       this.pendingStop = true
       if (mode) this.pendingExits.push(mode)
     }
     void this.exitMode()
     this.set({ cutoffs: this.state.cutoffs + 1 })
+  }
+
+  // the full stop the robot may have missed
+  private sendOwed() {
+    this.robot.stopAll()
+    this.pendingStop = false
+  }
+
+  // modes the robot was told to leave while it could not hear; not one entered since
+  private sendOwedExits() {
+    const active = this.state.activeMode?.id
+    for (const mode of this.pendingExits) if (mode.id !== active) this.robot.exitMode(mode).catch(() => {})
+    this.pendingExits = []
   }
 
   private set(patch: Partial<SessionState>) {
@@ -211,16 +235,13 @@ export class RobotSession {
       return
     }
 
-    // modes the robot was told to leave while it could not hear
-    for (const mode of this.pendingExits) this.robot.exitMode(mode).catch(() => {})
-    this.pendingExits = []
     // a mode the robot ended on its own: it heard no heartbeat for its timeout
     if (this.state.activeMode && Date.now() - this.lastBeatAt >= MODE_TIMEOUT_MS) void this.exitMode()
     // the robot may still be moving on a command from before the link went down, and a
     // STOP pressed meanwhile never reached it
-    if (this.state.stopped || this.pendingStop) this.robot.stopAll()
+    if (this.state.stopped || this.pendingStop) this.sendOwed()
     else if (!this.state.activeMode) this.robot.stopMotion()
-    this.pendingStop = false
+    this.sendOwedExits()
 
     this.set({ status })
     this.startProbe()
@@ -255,6 +276,9 @@ export class RobotSession {
       .then(() => {
         if (this.disposed || generation !== this.probeGeneration) return
         this.misses = 0
+        // the link came back without a redial: resend what was said while it failed
+        if (this.pendingStop) this.sendOwed()
+        this.sendOwedExits()
         const now = Date.now()
         this.set({ rtt: now - started, linkOk: true, lastSeenAt: now })
       })

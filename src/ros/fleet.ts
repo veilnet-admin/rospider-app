@@ -1,6 +1,6 @@
 import { addRobot, removeRobot, updateRobot, type RobotDraft, type RobotEntry } from './fleetStore'
 import type { BridgeLike } from './rosbridge'
-import { RobotSession } from './session'
+import { RobotSession, type CarryOver } from './session'
 
 // Every robot the tablet knows, each with its own live session. Plain
 // TypeScript: FleetProvider holds one and screens read it with useSyncExternalStore.
@@ -74,10 +74,10 @@ export class Fleet {
       before.bridgePort !== after.bridgePort ||
       before.videoPort !== after.videoPort
     if (relink || !session) {
-      // a STOP holds across the new link
-      const stopped = session?.getState().stopped ?? false
+      // a STOP holds across the new link, and so does a stop the robot has not heard yet,
+      // its old session's last one included
       session?.dispose()
-      this.open(after, stopped)
+      this.open(after, session?.carryOver())
     } else {
       session.entry = after
     }
@@ -101,8 +101,8 @@ export class Fleet {
     for (const session of this.sessions.values()) session.pause()
   }
 
-  private open(entry: RobotEntry, stopped = false) {
-    const session = new RobotSession(entry, this.deps.makeBridge, { stopped })
+  private open(entry: RobotEntry, carry?: CarryOver) {
+    const session = new RobotSession(entry, this.deps.makeBridge, carry)
     this.sessions.set(entry.id, session)
     session.start()
   }

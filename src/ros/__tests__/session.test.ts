@@ -346,6 +346,57 @@ describe('RobotSession, catching up after an outage', () => {
     expect(bridge.published.map((p) => p.topic)).toContain('/controller/run_actionset')
   })
 
+  it('resends a stand-down made on a failing link once the robot answers again', async () => {
+    const { bridge, session } = make(spider)
+    bridge.answer = () => Promise.reject(new Error('timed out'))
+    session.start()
+    bridge.setStatus('connected')
+    await flush()
+    expect(session.getState().linkOk).toBe(false)
+    // the socket still says connected, so this stop may be lost on the way
+    session.pause()
+    bridge.published = []
+    bridge.answer = () => Promise.resolve({})
+    jest.advanceTimersByTime(3000)
+    await flush()
+    expect(session.getState().linkOk).toBe(true)
+    expect(bridge.published.map((p) => p.topic)).toContain('/controller/run_actionset')
+    // and only once
+    bridge.published = []
+    jest.advanceTimersByTime(3000)
+    await flush()
+    expect(bridge.published.map((p) => p.topic)).not.toContain('/controller/run_actionset')
+  })
+
+  it('resends a stand-down made on a failing link when the link is redialled', async () => {
+    const { bridge, session } = make(spider)
+    bridge.answer = () => Promise.reject(new Error('timed out'))
+    session.start()
+    bridge.setStatus('connected')
+    await flush()
+    session.pause()
+    bridge.setStatus('disconnected')
+    bridge.published = []
+    bridge.setStatus('connected')
+    expect(bridge.published.map((p) => p.topic)).toContain('/controller/run_actionset')
+  })
+
+  it('hands what the robot has not heard to a session that replaces it', async () => {
+    const { bridge, session } = make(rover)
+    session.start()
+    bridge.setStatus('connected')
+    await session.enterMode(lidarOf(rover))
+    bridge.setStatus('disconnected')
+    session.dispose()
+    const next = new FakeBridge()
+    const replacement = new RobotSession(rover, () => next, session.carryOver())
+    replacement.start()
+    next.setStatus('connected')
+    expect(next.calls).toContain('/lidar_app/exit')
+    expect(next.published.at(-1)).toMatchObject({ topic: '/cmd_vel', msg: { linear: { x: 0 } } })
+    replacement.dispose()
+  })
+
   it('times a mode from when its last answered heartbeat was sent, the safe side on a slow link', async () => {
     const { bridge, session } = make(rover)
     // every answer takes 2 s to come back
