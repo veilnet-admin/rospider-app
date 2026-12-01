@@ -19,8 +19,9 @@ export type SessionState = {
   activeMode: ModeDef | null
   // STOP was pressed; controls stay locked until resume
   stopped: boolean
-  // how many times STOP has been pressed, so a screen can tell its work was cut off
-  stops: number
+  // how many times everything was stood down (STOP, the app going to the background), so a
+  // screen can tell its work was cut off
+  cutoffs: number
 }
 
 export const INITIAL_STATE: SessionState = Object.freeze({
@@ -31,8 +32,11 @@ export const INITIAL_STATE: SessionState = Object.freeze({
   lastSeenAt: null,
   activeMode: null,
   stopped: false,
-  stops: 0,
+  cutoffs: 0,
 })
+
+// a mode is driving, STOP was pressed, or the link is failing: the controls do nothing
+export const controlsBlocked = (s: SessionState) => s.stopped || s.activeMode !== null || !s.linkOk || s.status !== 'connected'
 
 // app modes exit on their own when they miss heartbeats for 5 s
 const HEARTBEAT_MS = 2000
@@ -73,8 +77,10 @@ export class RobotSession {
   private misses = 0
   // bumped whenever the probe restarts, so an answer to an older probe is ignored
   private probeGeneration = 0
-  // when the link last went down while connected, ms since the epoch
-  private downSince: number | null = null
+  // when the robot last answered a heartbeat, ms since the epoch
+  private lastBeatAt = 0
+  // modes stood down while the robot could not hear it: told to exit when the link is back
+  private pendingExits: ModeDef[] = []
   private disposed = false
 
   // `stopped` carries a STOP over to a session that replaces another for the same robot
@@ -139,11 +145,11 @@ export class RobotSession {
     this.standDown()
   }
 
-  // STOP: end everything and lock the controls until resume. Sent again on reconnect
-  // when the robot could not hear it.
+  // STOP: end everything and lock the controls until resume. While stopped, the stop is
+  // sent again on every reconnect, with the exit of a mode the robot could not hear.
   stop() {
     this.standDown()
-    this.set({ stopped: true, stops: this.state.stops + 1 })
+    this.set({ stopped: true })
   }
 
   resume() {
@@ -152,16 +158,19 @@ export class RobotSession {
 
   async enterMode(mode: ModeDef) {
     if (this.state.stopped) throw new Error('Stopped: resume first')
-    const stops = this.state.stops
+    // a stand-down (STOP, the app leaving, the robot leaving the fleet) while this awaits cuts it off
+    const cutoffs = this.state.cutoffs
+    const cutOff = () => this.disposed || this.state.cutoffs !== cutoffs
     const current = this.state.activeMode
     if (current && current.id !== mode.id) await this.exitMode()
+    if (cutOff()) throw new Error('Stopped before the mode started')
     this.robot.stopMotion()
     await this.robot.enterMode(mode)
-    // STOP, or the robot leaving the fleet, while the mode was starting: undo it
-    if (this.disposed || this.state.stops !== stops) {
+    if (cutOff()) {
       this.robot.exitMode(mode).catch(() => {})
       throw new Error('Stopped while the mode was starting')
     }
+    this.lastBeatAt = Date.now()
     this.setMode(mode)
   }
 
@@ -174,9 +183,10 @@ export class RobotSession {
   // stop everything the robot is doing: motion, an action group, a mode
   private standDown() {
     const mode = this.state.activeMode
-    this.setMode(null)
     this.robot.stopAll()
-    if (mode) this.robot.exitMode(mode).catch(() => {})
+    if (mode && this.state.status !== 'connected') this.pendingExits.push(mode)
+    void this.exitMode()
+    this.set({ cutoffs: this.state.cutoffs + 1 })
   }
 
   private set(patch: Partial<SessionState>) {
@@ -188,21 +198,17 @@ export class RobotSession {
   private onStatus(status: BridgeStatus) {
     if (this.disposed) return
     if (status !== 'connected') {
-      if (this.state.status === 'connected') this.downSince = Date.now()
       this.stopProbe()
       this.stopHeartbeat()
       this.set({ status, rtt: null })
       return
     }
 
-    // a mode the robot ended on its own while it heard no heartbeats
-    const mode = this.state.activeMode
-    const lapsed = mode !== null && this.downSince !== null && Date.now() - this.downSince >= MODE_TIMEOUT_MS
-    this.downSince = null
-    if (lapsed && mode) {
-      this.robot.exitMode(mode).catch(() => {})
-      this.state = { ...this.state, activeMode: null }
-    }
+    // modes the robot was told to leave while it could not hear
+    for (const mode of this.pendingExits) this.robot.exitMode(mode).catch(() => {})
+    this.pendingExits = []
+    // a mode the robot ended on its own: it heard no heartbeat for its timeout
+    if (this.state.activeMode && Date.now() - this.lastBeatAt >= MODE_TIMEOUT_MS) void this.exitMode()
     // the robot may still be moving on a command from before the link went down, and a
     // STOP pressed meanwhile never reached it
     if (this.state.stopped) this.robot.stopAll()
@@ -259,7 +265,12 @@ export class RobotSession {
     const mode = this.state.activeMode
     if (!mode || this.disposed) return
     const beat = () => {
-      this.robot.heartbeat(mode).catch(() => {})
+      this.robot
+        .heartbeat(mode)
+        .then(() => {
+          this.lastBeatAt = Date.now()
+        })
+        .catch(() => {})
     }
     beat()
     this.heartbeatTimer = setInterval(beat, HEARTBEAT_MS)

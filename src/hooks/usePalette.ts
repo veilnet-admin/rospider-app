@@ -1,12 +1,12 @@
-import { useColorScheme } from 'react-native'
-import { useTheme } from 'tamagui'
+import { useTheme, useThemeName } from 'tamagui'
 
 import { colorTokens } from '@/theme/palettes'
 
 // resolved colors for things that need raw values, like SVG or a text style
 export function usePalette() {
   const theme = useTheme()
-  const dark = useColorScheme() === 'dark'
+  // the theme around the caller, so a dark card in a light app gets dark-theme inks
+  const dark = useThemeName().startsWith('dark')
   const val = (key: string, fallback: string) => String(theme[key]?.val ?? fallback)
   return {
     accent: val('accent-background', colorTokens['brand-600']),

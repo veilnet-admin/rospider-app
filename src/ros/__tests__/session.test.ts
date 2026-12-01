@@ -1,5 +1,5 @@
 import type { BridgeLike, BridgeStatus } from '../rosbridge'
-import { RobotSession } from '../session'
+import { controlsBlocked, INITIAL_STATE, RobotSession } from '../session'
 import type { RobotEntry } from '../fleetStore'
 import { PROFILES } from '../profiles'
 
@@ -278,6 +278,71 @@ describe('RobotSession', () => {
     pending.shift()!(new Error('Connection closed'))
     await flush()
     expect(bridge.reconnects).toBe(0)
+  })
+
+  it('undoes a mode whose start was overtaken by the app going to the background', async () => {
+    const { bridge, session } = make(rover)
+    let enter!: () => void
+    bridge.answer = (service) =>
+      service === '/lidar_app/enter' ? new Promise((resolve) => (enter = () => resolve({}))) : Promise.resolve({})
+    session.start()
+    bridge.setStatus('connected')
+    const starting = session.enterMode(lidarOf(rover))
+    session.pause()
+    enter()
+    await expect(starting).rejects.toThrow(/stopped/i)
+    expect(session.getState().activeMode).toBeNull()
+    expect(bridge.calls).toContain('/lidar_app/exit')
+  })
+
+  it('drops a mode whose heartbeats went unanswered for 5 s, even when the link failed silently first', async () => {
+    const { bridge, session } = make(rover)
+    session.start()
+    bridge.setStatus('connected')
+    await session.enterMode(lidarOf(rover))
+    await flush()
+    // the link goes quiet: nothing answers, then the socket drops
+    bridge.answer = () => new Promise(() => {})
+    jest.advanceTimersByTime(4500)
+    bridge.setStatus('disconnected')
+    jest.advanceTimersByTime(1500)
+    bridge.answer = () => Promise.resolve({})
+    bridge.calls = []
+    bridge.setStatus('connected')
+    expect(session.getState().activeMode).toBeNull()
+    expect(bridge.calls).toContain('/lidar_app/exit')
+  })
+
+  it('sends the exit of a mode stopped while offline once the link is back', async () => {
+    const { bridge, session } = make(rover)
+    session.start()
+    bridge.setStatus('connected')
+    await session.enterMode(lidarOf(rover))
+    bridge.setStatus('disconnected')
+    session.stop()
+    bridge.calls = []
+    bridge.setStatus('connected')
+    expect(bridge.calls).toContain('/lidar_app/exit')
+  })
+
+  it('counts every stand-down, so screens can tell their work was cut off', () => {
+    const { bridge, session } = make(rover)
+    session.start()
+    bridge.setStatus('connected')
+    session.pause()
+    session.stop()
+    expect(session.getState().cutoffs).toBe(2)
+  })
+})
+
+describe('controlsBlocked', () => {
+  it('blocks the controls while stopped, in a mode, on a failing link, or offline', () => {
+    const ok = { ...INITIAL_STATE, status: 'connected' as const }
+    expect(controlsBlocked(ok)).toBe(false)
+    expect(controlsBlocked({ ...ok, stopped: true })).toBe(true)
+    expect(controlsBlocked({ ...ok, activeMode: lidarOf(rover) })).toBe(true)
+    expect(controlsBlocked({ ...ok, linkOk: false })).toBe(true)
+    expect(controlsBlocked({ ...ok, status: 'disconnected' })).toBe(true)
   })
 })
 

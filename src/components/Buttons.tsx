@@ -2,6 +2,8 @@ import { Text, View, XStack } from 'tamagui'
 
 import { colorTokens } from '@/theme/palettes'
 
+import { usePalette } from '@/hooks/usePalette'
+
 import { StopIcon } from './icons'
 
 type Props = {
@@ -73,6 +75,7 @@ type StopProps = {
 // STOP, wherever it appears: never disabled, so it always reaches the robot or waits for it
 export function StopButton({ a11yLabel, onPress, label = 'STOP', size = 'lg', variant = 'solid' }: StopProps) {
   const solid = variant === 'solid'
+  const { stop } = usePalette()
   return (
     <XStack
       h={size === 'lg' ? 52 : 48}
@@ -83,14 +86,14 @@ export function StopButton({ a11yLabel, onPress, label = 'STOP', size = 'lg', va
       rounded="xl"
       bg={solid ? 'stop-700' : 'transparent'}
       borderWidth={solid ? 0 : 1.5}
-      borderColor="stop-500"
+      style={solid ? undefined : { borderColor: stop }}
       scale="press:0.97"
       role="button"
       aria-label={a11yLabel}
       onPress={onPress}
     >
       {solid ? <StopIcon color={colorTokens.white} /> : null}
-      <Text fontSize="base" fontWeight="700" letterSpacing={1} color={solid ? 'white' : 'stop-500'}>
+      <Text fontSize="base" fontWeight="700" letterSpacing={1} color="white" style={solid ? undefined : { color: stop }}>
         {label}
       </Text>
     </XStack>

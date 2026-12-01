@@ -72,7 +72,8 @@ function post(m){window.ReactNativeWebView.postMessage(JSON.stringify(m))}
 function shown(){var r=v.getBoundingClientRect(),iw=v.naturalWidth,ih=v.naturalHeight;if(!iw||!ih)return r;var k=(${fit === 'cover' ? 'Math.max' : 'Math.min'})(r.width/iw,r.height/ih),w=iw*k,h=ih*k;return{left:r.left+(r.width-w)/2,top:r.top+(r.height-h)/2,width:w,height:h}}
 v.addEventListener('click',function(e){var r=shown(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;if(x<0||x>1||y<0||y>1)return;post({x:x,y:y})});
 v.onerror=function(){post({error:true})};
-if(d)d.onerror=function(){post({overlayError:true})};
+// a depth stream counts as missing only while the picture itself shows: on a lost link both fail
+if(d)d.onerror=function(){if(v.naturalWidth>0)post({overlayError:true})};
 </script></body></html>`,
     [url, overlayUrl, fit]
   )

@@ -15,6 +15,8 @@ const TAB_LABEL: Record<RobotTab, string> = { drive: 'Drive', actions: 'Actions'
 
 // the bar above a robot's screens; the robot switcher it opens is drawn by the layout,
 // over the whole screen, since Android gives a view no touches outside its parent
+const TOP_BAR_H = 64
+
 export function RobotTopBar({ switching, onSwitch }: { switching: boolean; onSwitch: (open: boolean) => void }) {
   const session = useRobot()
   const state = useSessionState(session)
@@ -28,9 +30,10 @@ export function RobotTopBar({ switching, onSwitch }: { switching: boolean; onSwi
 
   return (
     <View z={10}>
-      <XStack h={64} items="center" gap="3" pl="2" pr="3" bg="background" borderBottomWidth={1} borderColor="border-color">
+      <XStack h={TOP_BAR_H} items="center" gap="3" pl="2" pr="3" bg="background" borderBottomWidth={1} borderColor="border-color">
         <XStack h={48} items="center" gap="1.5" pl="2" pr="3" rounded="lg" role="button" aria-label="Back to the fleet" onPress={() => {
             session.halt()
+            onSwitch(false)
             backToFleet()
           }}>
           <BackIcon color={ink} />
@@ -80,7 +83,10 @@ export function RobotTopBar({ switching, onSwitch }: { switching: boolean; onSwi
                 bg={active ? 'accent-background' : 'transparent'}
                 role="tab"
                 aria-selected={active}
-                onPress={() => router.replace(robotHref(entry.id, tab))}
+                onPress={() => {
+                  onSwitch(false)
+                  router.replace(robotHref(entry.id, tab))
+                }}
               >
                 <Text fontSize="sm" fontWeight={active ? '600' : '500'} color={active ? 'accent-color' : 'color'} opacity={active ? 1 : 0.8}>
                   {TAB_LABEL[tab]}
@@ -114,35 +120,45 @@ export function RobotTopBar({ switching, onSwitch }: { switching: boolean; onSwi
           </Mono>
         </XStack>
 
-        <StopButton a11yLabel={`Stop ${entry.name}`} onPress={() => session.stop()} />
+        <StopButton
+          a11yLabel={`Stop ${entry.name}`}
+          onPress={() => {
+            onSwitch(false)
+            session.stop()
+          }}
+        />
       </XStack>
 
     </View>
   )
 }
 
-// the robot switcher's menu over the whole screen; a tap anywhere else closes it
+// the robot switcher, drawn by the layout over the screen below the top bar; a tap on
+// the scrim closes it
 export function RobotSwitcher({ current, onClose }: { current: RobotSession; onClose: () => void }) {
   const robots = useRobots()
   return (
-    <View position="absolute" t={0} l={0} r={0} b={0} z={20} onPress={onClose}>
-    <YStack position="absolute" t={60} l={110} w={320} p="2" gap="1" rounded="xl" bg="color-2" borderWidth={1} borderColor="border-color" role="menu">
-      {robots.map((entry) => (
-        <SwitcherRow
-          key={entry.id}
-          id={entry.id}
-          current={entry.id === current.entry.id}
-          onPick={() => {
-            onClose()
-            if (entry.id !== current.entry.id) {
-              current.halt()
-              switchRobot(entry.id)
-            }
-          }}
-        />
-      ))}
-    </YStack>
-    </View>
+    <>
+      {/* below the top bar, so STOP and the tabs act on the first tap; the scrim's background
+          also stops a joystick under it from taking a drag */}
+      <View position="absolute" t={TOP_BAR_H} l={0} r={0} b={0} z={20} bg="rgba(0,0,0,0.25)" aria-label="Close the robot list" onPress={onClose} />
+      <YStack position="absolute" t={60} l={110} w={320} p="2" gap="1" z={21} rounded="xl" bg="color-2" borderWidth={1} borderColor="border-color" role="menu">
+        {robots.map((entry) => (
+          <SwitcherRow
+            key={entry.id}
+            id={entry.id}
+            current={entry.id === current.entry.id}
+            onPick={() => {
+              onClose()
+              if (entry.id !== current.entry.id) {
+                current.halt()
+                switchRobot(entry.id)
+              }
+            }}
+          />
+        ))}
+      </YStack>
+    </>
   )
 }
 

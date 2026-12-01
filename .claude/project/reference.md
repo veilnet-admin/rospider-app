@@ -9,6 +9,7 @@
   readings (`telemetry.ts`).
 - `src/motion/`: pure input shaping (`shaping.ts`), the arm target (`armTarget.ts`) and the arm
   loop (`armDriver.ts`).
+- `src/navigation.ts`: where the app goes (open, switch, back to the fleet).
 - `src/components/fleet/`, `src/components/drive/`: the fleet cards and the Drive overlays;
   `src/hooks/`, `src/components/`: shared hooks and UI building blocks.
 - `src/theme/palettes.ts`, `themes.input.ts`: the colour source for `themes.ts`.
@@ -47,7 +48,7 @@ differently: switching uninstalls the other and clears its saved robots.
 | Connection | `src/ros/` but `profiles.ts` | `src/ros/__tests__/` |
 | Profiles | `src/ros/profiles.ts` | `src/ros/__tests__/profiles.test.ts` |
 | Motion | `src/motion/`, `src/hooks/useArmControl.ts`, `src/app/robot/[id]/drive.tsx` | `src/motion/__tests__/` |
-| Screens | `src/app/`, `src/components/` | typecheck, on-device run |
+| Screens | `src/app/`, `src/components/`, `src/navigation.ts`, `src/hooks/usePalette.ts` | typecheck, on-device run |
 
 ## Baseline
 

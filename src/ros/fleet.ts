@@ -19,13 +19,15 @@ export class Fleet {
   private listeners = new Set<() => void>()
   private started = false
 
-  constructor(private readonly deps: Deps) {}
+  // the saved robots are read at once, so the first screen already lists them
+  constructor(private readonly deps: Deps) {
+    this.robots = deps.load()
+  }
 
-  // open a session to every saved robot; again after dispose, it starts afresh
+  // open a session to every robot; again after dispose, it starts afresh
   start() {
     if (this.started) return
     this.started = true
-    this.robots = this.deps.load()
     for (const entry of this.robots) this.open(entry)
     this.emit()
   }

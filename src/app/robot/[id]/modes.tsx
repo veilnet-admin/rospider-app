@@ -49,6 +49,8 @@ export default function Modes() {
       await session.enterMode(next);
       if (next.kind === "lidar") await robot.setLidarBehavior(next, behavior);
       else if (next.kind !== "trajectory") await robot.setModeRunning(next, true);
+      // the slider shows the default: make the robot's node agree
+      if (next.kind === "color") await robot.setColorThreshold(next, DEFAULT_TOLERANCE);
       setRunningFor(next.kind !== "trajectory" ? next.id : null);
     } catch (e) {
       setError(`${next.name} did not start: ${e instanceof Error ? e.message : "unknown error"}`);
@@ -118,7 +120,8 @@ export default function Modes() {
     );
   }
 
-  const beating = status === "connected" && linkOk;
+  // connected: the app keeps beating; with a failing link the robot may not hear the beats
+  const beating = status === "connected";
   const statusLabel = running ? "Running" : mode.kind === "trajectory" ? "Ready" : "Paused";
 
   return (
@@ -252,15 +255,17 @@ export default function Modes() {
 
           <YStack gap="1.5" px="5" py="4" rounded="2xl" bg="color-1" borderWidth={1} borderColor="border-color">
             <XStack items="center" gap="2.5">
-              <View w={8} h={8} rounded="full" bg={beating ? "accent-background" : "warn-500"} />
+              <View w={8} h={8} rounded="full" bg={beating && linkOk ? "accent-background" : "warn-500"} />
               <Text fontSize="sm" fontWeight="600">
-                {beating ? "Heartbeat active" : "Heartbeat paused"}
+                {!beating ? "Heartbeat paused" : linkOk ? "Heartbeat active" : "Link unsteady"}
               </Text>
             </XStack>
             <Muted>
-              {beating
-                ? "The app checks in every 2 s. If the tablet drops off the network, the mode exits on its own within 5 s."
-                : "The link to the robot is down. Unless it comes back, the mode exits on its own within 5 s."}
+              {!beating
+                ? "The link to the robot is down. Unless it comes back, the mode exits on its own within 5 s."
+                : linkOk
+                  ? "The app checks in every 2 s. If the tablet drops off the network, the mode exits on its own within 5 s."
+                  : "The robot may not be hearing the app's check-ins. If it misses them for 5 s, the mode exits on its own."}
             </Muted>
           </YStack>
         </YStack>

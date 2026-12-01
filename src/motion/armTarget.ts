@@ -50,7 +50,8 @@ export class ArmTarget {
     this.velocity = ZERO
   }
 
-  // forget the target: the arm was moved by something else (rest)
+  // forget the target: the arm may have been moved by something else (Rest, or the
+  // controls being off), so it is read afresh
   clear() {
     this.target = null
     this.lastGood = null

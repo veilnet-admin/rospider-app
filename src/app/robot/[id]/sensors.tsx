@@ -6,7 +6,7 @@ import { Mono, Muted, Panel, PanelTitle } from "@/components/Panel";
 import { usePalette } from "@/hooks/usePalette";
 import { ARM, rollPitchYaw, yawFromQuaternion, type Imu, type LaserScan, type Odometry, type ServoStateList } from "@/ros/commands";
 import { useRobot, useTopic } from "@/ros/FleetProvider";
-import { nearestObstacle, scanPoints } from "@/ros/telemetry";
+import { nearestObstacle, scanPath, scanPoints } from "@/ros/telemetry";
 
 type Leg = { name: string; ids: [number, number, number] };
 
@@ -26,8 +26,8 @@ const ARM_SERVOS: { name: string; id: number }[] = [
   { name: "Grip", id: ARM.gripperId },
 ];
 const PARTS = ["Coxa", "Femur", "Tibia"];
-// eighteen leg servos, then the arm's
-const SERVO_COUNT = ARM.gripperId;
+// eighteen leg servos, then the arm's joints and gripper
+const SERVO_COUNT = 18 + ARM.joints.length + 1;
 
 const deg = (rad: number) => `${((rad * 180) / Math.PI).toFixed(1)}°`;
 
@@ -241,9 +241,7 @@ function ScanPlot({ scan }: { scan: LaserScan | null }) {
   const { accent, ink, surface } = usePalette();
 
   // screen: forward is up
-  const points = scanPoints(scan, MAX_RANGE_M)
-    .map((p) => `M${(CENTER + p.x * PX_PER_M).toFixed(1)} ${(CENTER - p.y * PX_PER_M).toFixed(1)}h0.01`)
-    .join("");
+  const points = scanPath(scanPoints(scan, MAX_RANGE_M), CENTER, CENTER, PX_PER_M);
 
   return (
     <Svg width={PLOT} height={PLOT} viewBox={`0 0 ${PLOT} ${PLOT}`} accessibilityLabel="LiDAR scan around the robot, out to 4 meters">

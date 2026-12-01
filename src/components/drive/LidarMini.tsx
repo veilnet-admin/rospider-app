@@ -5,7 +5,7 @@ import { Text, XStack, YStack } from 'tamagui'
 import type { LaserScan } from '@/ros/commands'
 import { useTopic } from '@/ros/FleetProvider'
 import type { RobotSession } from '@/ros/session'
-import { nearestObstacle, scanPoints } from '@/ros/telemetry'
+import { nearestObstacle, scanPath, scanPoints } from '@/ros/telemetry'
 import { colorTokens } from '@/theme/palettes'
 
 import { GLASS, GLASS_BORDER } from '../Overlay'
@@ -22,8 +22,7 @@ const NEAR_M = 0.5
 // returns this close to the nearest are drawn with it
 const NEAR_BAND_M = 0.08
 
-const path = (points: { x: number; y: number }[]) =>
-  points.map((p) => `M${(CX + p.x * PX_PER_M).toFixed(1)} ${(CY - p.y * PX_PER_M).toFixed(1)}h0.01`).join('')
+const path = (points: { x: number; y: number }[]) => scanPath(points, CX, CY, PX_PER_M)
 
 // what the LiDAR sees around the robot, front at the top, over the camera
 export function LidarMini({ session }: { session: RobotSession }) {

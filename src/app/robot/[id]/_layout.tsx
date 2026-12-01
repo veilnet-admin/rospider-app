@@ -7,18 +7,20 @@ import { StopIcon } from "@/components/icons";
 import { RobotSwitcher, RobotTopBar } from "@/components/RobotTopBar";
 import { usePalette } from "@/hooks/usePalette";
 import { backToFleet } from "@/navigation";
-import { RobotProvider, useRobot, useSession, useSessionState } from "@/ros/FleetProvider";
+import { RobotProvider, useRobot, useRobots, useSession, useSessionState } from "@/ros/FleetProvider";
 
 export default function RobotLayout() {
   const { id } = useLocalSearchParams<{ id: string }>();
   // the robot's current session: an edit replaces it, removing the robot ends it
   const session = useSession(id);
+  const known = useRobots().some((r) => r.id === id);
   const [switching, setSwitching] = useState(false);
 
-  // a robot removed from the fleet takes its screens with it
+  // a robot removed from the fleet takes its screens with it; one whose session is still
+  // opening is waited for
   useEffect(() => {
-    if (!session) backToFleet();
-  }, [session]);
+    if (!known) backToFleet();
+  }, [known]);
 
   if (!session) return null;
 

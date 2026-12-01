@@ -60,6 +60,8 @@ describe('source', () => {
 
   it('has the bridge refuse it, however its name was built', async () => {
     const ns = '/ros_robot_controller/bus_servo'
-    await expect(new RosBridge().callService(`${ns}/get_state`)).rejects.toThrow(/never called/)
+    for (const name of [`${ns}/get_state`, 'ros_robot_controller/bus_servo/get_state', `/${ns}//get_state/`]) {
+      await expect(new RosBridge().callService(name)).rejects.toThrow(/never called/)
+    }
   })
 })

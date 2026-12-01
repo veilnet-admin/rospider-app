@@ -8,6 +8,7 @@ import { Muted, PanelTitle } from "@/components/Panel";
 import { usePalette } from "@/hooks/usePalette";
 import { robotHref } from "@/navigation";
 import { useRobot, useSessionState } from "@/ros/FleetProvider";
+import { controlsBlocked } from "@/ros/session";
 
 type Action = { id: string; name: string };
 
@@ -64,11 +65,11 @@ function rows<T>(items: T[], size: number): (T | null)[][] {
 export default function Actions() {
   const session = useRobot();
   const { robot, profile } = session;
-  const { stopped, stops, activeMode, status, linkOk } = useSessionState(session);
+  const state = useSessionState(session);
   // an action group fights a mode for the servos, and cannot be sent without a link
-  const unavailable = stopped || activeMode !== null || status !== "connected" || !linkOk;
-  // the action started, and the STOP count when it was: a later STOP ends it
-  const [started, setStarted] = useState<{ action: Action; stops: number } | null>(null);
+  const unavailable = controlsBlocked(state);
+  // the action started, and the stand-down count when it was: a later STOP or pause ends it
+  const [started, setStarted] = useState<{ action: Action; cutoffs: number } | null>(null);
   const startedAt = useRef(0);
 
   // the robot reports when an action group finishes; ignore a report that belongs to the previous one
@@ -80,11 +81,12 @@ export default function Actions() {
     [session]
   );
 
-  const running = started && started.stops === stops ? started.action : null;
+  const running = started && started.cutoffs === state.cutoffs ? started.action : null;
 
   const run = (action: Action) => {
+    if (!robot.runAction(action.id)) return;
     startedAt.current = now();
-    if (robot.runAction(action.id)) setStarted({ action, stops });
+    setStarted({ action, cutoffs: state.cutoffs });
   };
 
   const stop = () => {
@@ -212,14 +214,14 @@ function StatusBar({ running, onStop }: { running: Action | null; onStop: () => 
         px="5"
         rounded="xl"
         borderWidth={1}
-        borderColor="stop-400"
+        style={{ borderColor: stop }}
         scale="press:0.98"
         role="button"
         aria-label="Stop action"
         onPress={onStop}
       >
         <SquareStopIcon size={18} color={stop} />
-        <Text fontSize="base" fontWeight="600" color="stop-400">
+        <Text fontSize="base" fontWeight="600" style={{ color: stop }}>
           Stop action
         </Text>
       </XStack>

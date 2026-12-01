@@ -84,7 +84,7 @@ describe('ArmDriver', () => {
     solves[0].answer.resolve({ success: false, pulse: [] })
     await flush()
     expect(servos).toEqual([])
-    expect(driver.target()?.r).toBeCloseTo(0.15)
+    expect(driver.target()?.r).toBe(0.15)
   })
 
   it('sends nothing once the controls are let go', async () => {
@@ -171,6 +171,42 @@ describe('ArmDriver', () => {
     driver.tick(reach, 'normal', 100)
     solves[0].answer.resolve({ success: true, pulse: [510, 690, 160, 75] })
     await flush()
-    expect(driver.target()?.r).toBeCloseTo(0.15)
+    expect(driver.target()?.r).toBe(0.15)
+  })
+
+  it('makes the first move after a pause a short one: idle time is not movement', async () => {
+    const { robot, poses, solves, servos } = fakeRobot()
+    const driver = new ArmDriver(robot)
+    driver.tick(reach, 'normal', 100)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    solves[0].answer.resolve({ success: true, pulse: [500, 700, 155, 70] })
+    await flush()
+    for (let i = 0; i < 30; i++) driver.tick(idle, 'normal', 100)
+    solves.slice(1).forEach((s) => s.answer.resolve({ success: true, pulse: [500, 700, 155, 70] }))
+    await flush()
+    const before = servos.length
+    driver.tick(reach, 'normal', 100)
+    solves.at(-1)!.answer.resolve({ success: true, pulse: [502, 700, 155, 70] })
+    await flush()
+    expect(servos.length).toBe(before + 1)
+    expect(servos.at(-1)!.duration).toBe(SERVO_MOVE_S)
+  })
+
+  it('sends no move once the controls are blocked, even for an answer already on its way', async () => {
+    const { robot, poses, solves, servos } = fakeRobot()
+    let blocked = false
+    const driver = new ArmDriver(robot, () => blocked)
+    driver.tick(reach, 'normal', 100)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    blocked = true
+    solves[0].answer.resolve({ success: true, pulse: [510, 690, 160, 75] })
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    expect(servos).toEqual([])
+    expect(solves).toHaveLength(1)
   })
 })

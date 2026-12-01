@@ -14,9 +14,9 @@ import { RobotGlyph } from "@/components/icons";
 import { useArmControl } from "@/hooks/useArmControl";
 import type { Gait, Stance } from "@/ros/commands";
 import { useRobot, useSessionState } from "@/ros/FleetProvider";
-import type { SessionState } from "@/ros/session";
+import { controlsBlocked } from "@/ros/session";
 import { colorTokens } from "@/theme/palettes";
-import { DriveShaper, ZERO, type Command } from "@/motion/shaping";
+import { DriveShaper, sameCommand, ZERO, type Command } from "@/motion/shaping";
 
 type Speed = "slow" | "normal" | "fast";
 type Feed = "rgb" | "ir";
@@ -31,9 +31,6 @@ const TICK_MS = 66;
 const WALK_MIN_INTERVAL_MS = 200;
 // a rover's ramp: m/s² and rad/s²
 const ROVER_ACCEL = { linear: 0.5, angular: 1.5 };
-
-// a mode is driving, STOP was pressed, or the link is failing: the sticks do nothing
-const blockedBy = (s: SessionState) => s.stopped || s.activeMode !== null || !s.linkOk || s.status !== "connected";
 
 const EDGE = 16;
 const MOVE_CARD_W = 228;
@@ -55,7 +52,7 @@ export default function Drive() {
   const [controls, setControls] = useState<Controls>("walk");
 
   const stick = useRef({ x: 0, y: 0, turn: 0 });
-  const blocked = blockedBy(state);
+  const blocked = controlsBlocked(state);
   const armMode = profile.arm && controls === "arm";
   const locked = blocked || armMode;
   const arm = useArmControl(session, armMode && !blocked, speed === "slow" ? "fine" : "normal");
@@ -84,7 +81,7 @@ export default function Drive() {
     let wasLocked = false;
     let shown = ZERO;
     const show = (cmd: Command) => {
-      if (cmd.vx === shown.vx && cmd.vy === shown.vy && cmd.wz === shown.wz) return;
+      if (sameCommand(cmd, shown)) return;
       shown = cmd;
       setCommand(cmd);
     };
@@ -92,7 +89,7 @@ export default function Drive() {
       const now = performance.now();
       const dt = now - last;
       last = now;
-      if (live.current.armMode || blockedBy(session.getState())) {
+      if (live.current.armMode || controlsBlocked(session.getState())) {
         if (!wasLocked) {
           shaper.reset();
           show(ZERO);
@@ -104,8 +101,9 @@ export default function Drive() {
       const out = shaper.tick(stick.current, live.current.scale, dt);
       if (!out) return;
       const sent = out.kind === "stop" ? robot.stopMotion() : robot.drive(out.cmd.vx, out.cmd.vy, out.cmd.wz);
-      // a command that could not be sent is tried again on the next tick
-      if (!sent) shaper.reset();
+      // a walker's command that could not be sent is tried again on the next tick (it would
+      // otherwise count as sent); a rover streams anyway, and a lost link's reconnect stops it
+      if (!sent && profile.driveStyle === "changes") shaper.reset();
       show(shaper.current);
     }, TICK_MS);
     // leaving the screen must never leave the robot moving

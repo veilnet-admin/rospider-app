@@ -16,8 +16,8 @@ export type Command = { vx: number; vy: number; wz: number }
 
 export type DriveOutput = { kind: 'drive'; cmd: Command } | { kind: 'stop' } | null
 
-export const DEADZONE = 0.12
-export const EXPO = 0.4
+const DEADZONE = 0.12
+const EXPO = 0.4
 
 export const ZERO: Command = Object.freeze({ vx: 0, vy: 0, wz: 0 })
 // zero commands a rover is sent after it settles, in case one is lost
@@ -26,7 +26,7 @@ const STOP_REPEATS = 3
 const WALK_LEVELS = 4
 // a tick longer than this (a stalled JS thread) is treated as this long, and a clock
 // that runs backwards as no time at all, so a ramp is never skipped or reversed
-export const MAX_TICK_MS = 200
+const MAX_TICK_MS = 200
 
 export const clampDt = (dtMs: number) => Math.min(MAX_TICK_MS, Math.max(0, dtMs))
 
@@ -48,8 +48,8 @@ export function slew(current: number, target: number, rate: number, dtS: number,
   return current + Math.sign(target - current) * step
 }
 
-const same = (a: Command, b: Command) => a.vx === b.vx && a.vy === b.vy && a.wz === b.wz
-const isZero = (c: Command) => same(c, ZERO)
+export const sameCommand = (a: Command, b: Command) => a.vx === b.vx && a.vy === b.vy && a.wz === b.wz
+const isZero = (c: Command) => sameCommand(c, ZERO)
 
 type Limits = { vx: number; vy: number; wz: number }
 type StreamOptions = { limits: Limits; style: 'stream'; accel: { linear: number; angular: number } }
@@ -104,7 +104,7 @@ export class DriveShaper {
   private changes({ limits, minIntervalMs }: ChangesOptions, shaped: Command, scale: number): DriveOutput {
     const snap = (v: number, limit: number) => round3((Math.round(v * WALK_LEVELS) / WALK_LEVELS) * limit * scale)
     const next: Command = { vx: snap(shaped.vx, limits.vx), vy: snap(shaped.vy, limits.vy), wz: snap(shaped.wz, limits.wz) }
-    if (this.lastSent && same(next, this.lastSent)) return null
+    if (this.lastSent && sameCommand(next, this.lastSent)) return null
     if (isZero(next)) {
       this.lastSent = ZERO
       this.lastSentAt = this.clock

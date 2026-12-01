@@ -27,6 +27,10 @@ export function scanPoints(scan: LaserScan | null, maxM: number): { r: number; x
   return points
 }
 
+// an SVG path of dots for scan points, the robot at (cx, cy) facing up
+export const scanPath = (points: { x: number; y: number }[], cx: number, cy: number, pxPerM: number) =>
+  points.map((p) => `M${(cx + p.x * pxPerM).toFixed(1)} ${(cy - p.y * pxPerM).toFixed(1)}h0.01`).join('')
+
 const DIRECTIONS = ['ahead', 'front-left', 'left', 'rear-left', 'behind', 'rear-right', 'right', 'front-right']
 
 // closest valid return, with its bearing in words (laser frame: 0 ahead, positive to the left)
