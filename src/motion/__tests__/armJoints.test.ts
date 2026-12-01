@@ -3,10 +3,13 @@ import {
   armPoints,
   furthestSafe,
   HOME_ANGLES,
+  intrusion,
   isSafe,
   JOINTS,
   JointFollower,
   MAX_DEG_PER_S,
+  MOVE_S,
+  pathSafe,
   pulseOf,
   type JointAngles,
 } from '../armJoints'
@@ -74,6 +77,28 @@ describe('arm joints', () => {
     expect(isSafe(fromPulses([500, 125, 100, 550, 500]))).toBe(false)
   })
 
+  it('keeps the tip off the floor even straight ahead, between the front legs', () => {
+    // everything else of this pose is clear: only the tip, 0.12 m down, is past the floor
+    const low = fromPulses([500, 125, 175, 450, 500])
+    const tip = armPoints(low).tip
+    expect(tip[0]).toBeGreaterThan(0.16)
+    expect(tip[2]).toBeLessThan(-0.116)
+    expect(isSafe(low)).toBe(false)
+  })
+
+  it('keeps the wrist, not only the gripper, out of the body', () => {
+    // the gripper and tip are clear; the wrist, folded down, is inside the body
+    expect(isSafe(fromPulses([500, 125, 0, 50, 500]))).toBe(false)
+  })
+
+  it('measures how far a pose goes in, zero when safe', () => {
+    expect(intrusion(HOME_ANGLES)).toBe(0)
+    const deep = intrusion(fromPulses([500, 125, 100, 550, 500]))
+    const deeper = intrusion(fromPulses([500, 125, 50, 550, 500]))
+    expect(deep).toBeGreaterThan(0)
+    expect(deeper).toBeGreaterThan(deep)
+  })
+
   it('lets the gripper reach down straight ahead, between the front legs', () => {
     const reach = fromPulses([500, 300, 250, 250, 500])
     expect(armPoints(reach).tip[2]).toBeLessThan(0)
@@ -88,8 +113,25 @@ describe('arm joints', () => {
     expect(stop).toBeLessThan(0)
     expect(isSafe({ ...from, base: stop })).toBe(true)
     expect(isSafe({ ...from, base: stop - 1 })).toBe(false)
+    // from a pose already too far in, a joint may only back out
+    const down = fromPulses([500, 125, 100, 550, 500])
+    expect(furthestSafe(down, 'elbow', -120)).toBe(down.elbow)
+    const out = furthestSafe(down, 'shoulder', 0)
+    expect(out).toBeGreaterThan(down.shoulder)
+    expect(intrusion({ ...down, shoulder: out })).toBeLessThan(intrusion(down))
     // held straight up, a safe target is reached, clamped to the joint's range
     expect(furthestSafe({ ...HOME_ANGLES, shoulder: 0, elbow: 0, wrist: 0 }, 'base', 200)).toBe(120)
+  })
+})
+
+describe('pathSafe', () => {
+  it('checks a move all along its way, not only where it ends', () => {
+    const from = { base: -32.5, shoulder: -43.2, elbow: -41.5, wrist: -57.8, roll: 0 }
+    const to = { ...from, shoulder: -61.2, elbow: -59.5 }
+    expect(isSafe(from)).toBe(true)
+    expect(isSafe(to)).toBe(true)
+    expect(pathSafe(from, to)).toBe(false)
+    expect(pathSafe(HOME_ANGLES, { ...HOME_ANGLES, base: 30 })).toBe(true)
   })
 })
 
@@ -109,8 +151,8 @@ describe('JointFollower', () => {
     f.seed(at)
     expect(f.setTarget('base', 60)).toBe(60)
     const step = (MAX_DEG_PER_S * 100) / 1000
-    expect(f.tick(100)).toEqual([[19, pulseOf(step)]])
-    expect(f.tick(100)).toEqual([[19, pulseOf(2 * step)]])
+    expect(f.tick(100)).toEqual({ moves: [[19, pulseOf(step)]], duration: MOVE_S })
+    expect(f.tick(100)?.moves).toEqual([[19, pulseOf(2 * step)]])
     f.tick(100)
     f.tick(100)
     expect(f.tick(100)).toBeNull()
@@ -121,7 +163,7 @@ describe('JointFollower', () => {
     const f = new JointFollower()
     f.seed(at)
     f.setTarget('roll', 4.8)
-    expect(f.tick(100)).toEqual([[23, pulseOf(4.8)]])
+    expect(f.tick(100)?.moves).toEqual([[23, pulseOf(4.8)]])
     f.setTarget('roll', 4.9)
     // under a pulse's worth: nothing to send
     expect(f.tick(100)).toBeNull()
@@ -134,6 +176,36 @@ describe('JointFollower', () => {
     const got = f.setTarget('base', -90)!
     expect(got).toBeGreaterThan(-90)
     expect(isSafe({ ...reach, base: got })).toBe(true)
+  })
+
+  it('keeps under the cap when a tick comes late: the move takes as long as it needs', () => {
+    const f = new JointFollower()
+    f.seed(at)
+    f.setTarget('base', 90)
+    const out = f.tick(200)!
+    const step = angleOf(out.moves[0][1])
+    expect(step / out.duration).toBeLessThanOrEqual(MAX_DEG_PER_S + 1)
+  })
+
+  it('holds before two joints moving together pass through an unsafe pose', () => {
+    const from = { base: -32.5, shoulder: -43.2, elbow: -41.5, wrist: -57.8, roll: 0 }
+    const f = new JointFollower()
+    f.seed(from)
+    f.target = { ...from, shoulder: -61.2, elbow: -59.5 }
+    f.tick(100)
+    expect(isSafe(f.commanded!)).toBe(true)
+    expect(pathSafe(from, f.commanded!)).toBe(true)
+    // held: the wheels are told where the arm stopped
+    expect(f.target).toEqual(f.commanded)
+    expect(f.tick(100)).toBeNull()
+  })
+
+  it('leaves the wheels off while a long move, like Rest, runs', () => {
+    const f = new JointFollower()
+    f.settle(HOME_ANGLES, 1500)
+    expect(f.setTarget('base', 30)).toBeNull()
+    for (let t = 0; t < 1500; t += 100) f.tick(100)
+    expect(f.setTarget('base', 30)).toBe(30)
   })
 
   it('stops where it is when told to hold, and forgets the arm when cleared', () => {

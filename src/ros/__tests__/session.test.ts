@@ -424,7 +424,7 @@ describe('RobotSession, catching up after an outage', () => {
     answer({})
     await flush()
     expect(controlsBlocked(session.getState())).toBe(true)
-    await expect(session.enterMode(lidarOf(spider))).rejects.toThrow()
+    await expect(session.enterMode(lidarOf(spider))).rejects.toThrow(/failing/)
     // the next probe left after the stop: its answer resends the stop, then unlocks
     bridge.answer = () => Promise.resolve({})
     bridge.published = []

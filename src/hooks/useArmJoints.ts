@@ -1,29 +1,39 @@
 import { useEffect, useMemo, useState } from 'react'
 
-import { angleOf, HOME_ANGLES, JointFollower, JOINTS, type JointAngles, type JointKey } from '@/motion/armJoints'
+import { angleOf, HOME_ANGLES, JointFollower, JOINTS, pathSafe, type JointAngles, type JointKey } from '@/motion/armJoints'
 import { ARM, type ServoStateList } from '@/ros/commands'
 import { controlsBlocked, type RobotSession } from '@/ros/session'
 
 // the arm loop: ten times a second
 const ARM_TICK_MS = 100
-// each move lasts a little longer than a tick, so a joint turning with its wheel never pauses
-const MOVE_S = 0.12
 const REST_MOVE_S = 1.5
 const GRIP_MOVE_S = 0.4
+// no reading of the arm by then: say so
+const READ_TIMEOUT_MS = 3000
+
+export type ArmNote = 'reading' | 'no-reading' | 'rest-blocked' | null
 
 // Runs the Spider's arm from its thumbwheels while `active`: each wheel sets one joint's angle.
 export function useArmJoints(session: RobotSession, active: boolean) {
   const { robot, bridge } = session
   // cleared and read afresh each time the wheels come on, for whichever robot is on screen
   const [follower] = useState(() => new JointFollower())
-  // each time the wheels come on is a new reading of the arm: angles read for an earlier
-  // one are not shown
+  // each time the wheels come on is a new reading of the arm: what belongs to an earlier
+  // one is not shown
   const reading = useMemo(() => ({ session, active }), [session, active])
   // where the wheels point, for the reading they belong to
   const [read, setRead] = useState<{ reading: object; angles: JointAngles } | null>(null)
   const angles = read && read.reading === reading ? read.angles : null
-  // the gripper cannot be read, so its state is unknown until the first tap
-  const [grip, setGrip] = useState<'open' | 'closed' | null>(null)
+  const [timedOut, setTimedOut] = useState<object | null>(null)
+  const [restBlocked, setRestBlocked] = useState<object | null>(null)
+  // the gripper cannot be read, so its state is unknown until the first tap; it belongs to one robot
+  const [gripOf, setGripOf] = useState<{ session: RobotSession; grip: 'open' | 'closed' } | null>(null)
+  const grip = gripOf && gripOf.session === session ? gripOf.grip : null
+
+  // show where the follower has the wheels
+  const show = () => {
+    if (follower.target) setRead({ reading, angles: { ...follower.target } })
+  }
 
   useEffect(() => {
     if (!active) return
@@ -31,7 +41,8 @@ export function useArmJoints(session: RobotSession, active: boolean) {
     follower.clear()
     let done = false
     const unsubscribe = bridge.subscribe(ARM.statesTopic, ARM.statesType, (msg: ServoStateList) => {
-      if (done) return
+      // a Rest pressed before the reading came already told the arm where it is going
+      if (done || follower.target) return
       const at = new Map(msg.servo_state.map((s) => [s.id, s.position]))
       if (!JOINTS.every((j) => at.has(j.servo))) return
       done = true
@@ -39,7 +50,11 @@ export function useArmJoints(session: RobotSession, active: boolean) {
       follower.seed(angles)
       setRead({ reading, angles })
     })
+    const timeout = setTimeout(() => {
+      if (!follower.target) setTimedOut(reading)
+    }, READ_TIMEOUT_MS)
     let last = performance.now()
+    let version = follower.version
     const timer = setInterval(() => {
       const now = performance.now()
       const dt = now - last
@@ -49,34 +64,56 @@ export function useArmJoints(session: RobotSession, active: boolean) {
         follower.hold()
         return
       }
-      const moves = follower.tick(dt)
-      if (moves) robot.setServos(moves, MOVE_S)
+      const out = follower.tick(dt)
+      if (out) robot.setServos(out.moves, out.duration)
+      // the follower stopped the wheels short of an unsafe pose: show where
+      if (follower.version !== version) {
+        version = follower.version
+        if (follower.target) setRead({ reading, angles: { ...follower.target } })
+      }
     }, ARM_TICK_MS)
     return () => {
+      clearTimeout(timeout)
       clearInterval(timer)
       unsubscribe()
       follower.hold()
     }
   }, [active, bridge, robot, session, follower, reading])
 
+  const note: ArmNote = angles
+    ? restBlocked === reading
+      ? 'rest-blocked'
+      : null
+    : timedOut === reading
+      ? 'no-reading'
+      : 'reading'
+
   return {
     angles,
     grip,
-    // a wheel turned: the angle the joint takes, short of an unsafe pose
+    note,
+    // a wheel turned: the joint takes the angle, short of an unsafe pose
     turn(key: JointKey, deg: number) {
-      const v = follower.setTarget(key, deg)
-      if (v === null || !angles) return
-      setRead({ reading, angles: { ...angles, [key]: v } })
+      if (follower.setTarget(key, deg) !== null) show()
     },
     toggleGrip() {
       const next = grip === 'closed' ? 'open' : 'closed'
-      setGrip(next)
+      setGripOf({ session, grip: next })
       robot.setServos([[ARM.gripperId, next === 'open' ? ARM.gripperOpen : ARM.gripperClosed]], GRIP_MOVE_S)
     },
+    // back to the stowed pose, unless the way there passes through the body or legs; the
+    // wheels wait for the move
     rest() {
+      const from = follower.commanded
+      if (!from) return
+      if (!pathSafe(from, HOME_ANGLES)) {
+        setRestBlocked(reading)
+        return
+      }
+      setRestBlocked(null)
       robot.setServos(ARM.home, REST_MOVE_S)
-      follower.seed(HOME_ANGLES)
-      setRead({ reading, angles: HOME_ANGLES })
+      follower.settle(HOME_ANGLES, REST_MOVE_S * 1000)
+      show()
     },
   }
 }

@@ -11,7 +11,8 @@ export type SessionState = {
   status: BridgeStatus
   // last rosbridge round trip in ms, null while unknown or unreachable
   rtt: number | null
-  // false from a missed probe until the next answered one
+  // false from a missed probe, or a stand-down the robot may not have heard, until a probe
+  // sent after both is answered
   linkOk: boolean
   batteryMv: number | null
   // when the robot last answered a probe, ms since the epoch
@@ -286,7 +287,10 @@ export class RobotSession {
         this.misses = 0
         // an answer to a probe sent before a stand-down says nothing of it: the link stays
         // failing, and the controls locked, until a probe sent after it answers
-        if (owedSince !== this.owedSince) return
+        if (owedSince !== this.owedSince) {
+          this.set({ lastSeenAt: Date.now() })
+          return
+        }
         // the link came back without a redial: resend what was said while it failed
         if (this.pendingStop) this.sendOwed()
         this.sendOwedExits()

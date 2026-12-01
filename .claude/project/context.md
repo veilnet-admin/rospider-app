@@ -31,9 +31,11 @@ writing a profile.
   the left; wrist, roll, Grip and Rest on the right). A wheel sets its joint's angle and the
   joint follows, at most 180 deg/s; there is no arm speed. The arm is read from
   `/controller_manager/servo_states` (the pulses last sent, no bus read) each time the wheels
-  come on. A wheel stops short of a pose that puts the elbow, wrist or gripper into the body,
-  among the legs or into the floor (`src/motion/armJoints.ts`, from the robot description;
-  tuned on the robot). Rest returns the arm to the robot's own stowed pose (no saved rest pose).
+  come on. No move goes further into the body, the legs or the floor anywhere on its way: from
+  a safe pose it stops short of them, from an unsafe one it may only back out
+  (`src/motion/armJoints.ts`, zones from the robot description; tuned on the robot). Rest
+  returns the arm to the robot's own stowed pose (no saved rest pose), is refused when the way
+  there passes through them, and the wheels wait for it.
 - The battery warning starts at 10.5 V.
 - Theme colours come from src/theme/palettes.ts through Tamagui's theme builder
   (`themes.input.ts` generates `themes.ts`).
