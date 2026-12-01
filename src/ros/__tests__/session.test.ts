@@ -382,19 +382,77 @@ describe('RobotSession, catching up after an outage', () => {
   })
 
   it('hands what the robot has not heard to a session that replaces it', async () => {
-    const { bridge, session } = make(rover)
+    const { bridge, session } = make(spider)
     session.start()
     bridge.setStatus('connected')
-    await session.enterMode(lidarOf(rover))
+    await session.enterMode(lidarOf(spider))
     bridge.setStatus('disconnected')
     session.dispose()
     const next = new FakeBridge()
-    const replacement = new RobotSession(rover, () => next, session.carryOver())
+    const replacement = new RobotSession(spider, () => next, session.carryOver())
     replacement.start()
     next.setStatus('connected')
-    expect(next.calls).toContain('/lidar_app/exit')
-    expect(next.published.at(-1)).toMatchObject({ topic: '/cmd_vel', msg: { linear: { x: 0 } } })
+    expect(next.calls).toContain(`${lidarOf(spider).ns}/exit`)
+    // a fresh session sends only a gait stop on connect: the action-group stop is the one carried
+    expect(next.published.map((p) => p.topic)).toContain('/controller/run_actionset')
     replacement.dispose()
+  })
+
+  it('refuses to start a mode while the link is failing, so nothing owed can follow its start', async () => {
+    const { bridge, session } = make(rover)
+    bridge.answer = () => Promise.reject(new Error('timed out'))
+    session.start()
+    bridge.setStatus('connected')
+    await flush()
+    expect(session.getState().linkOk).toBe(false)
+    bridge.calls = []
+    await expect(session.enterMode(lidarOf(rover))).rejects.toThrow()
+    expect(bridge.calls).not.toContain('/lidar_app/enter')
+  })
+
+  it('settles what is owed before starting a mode, so none of it follows the start', async () => {
+    const { bridge, session } = make(spider)
+    bridge.answer = () => Promise.reject(new Error('timed out'))
+    session.start()
+    bridge.setStatus('connected')
+    await flush()
+    let answer: (v: object) => void = () => {}
+    bridge.answer = () => new Promise((resolve) => (answer = resolve))
+    jest.advanceTimersByTime(3000)
+    session.pause()
+    // an older probe answers: the link looks healthy, the stop is still owed
+    answer({})
+    await flush()
+    expect(session.getState().linkOk).toBe(true)
+    bridge.answer = () => Promise.resolve({})
+    bridge.published = []
+    await session.enterMode(lidarOf(spider))
+    expect(bridge.published.map((p) => p.topic)).toContain('/controller/run_actionset')
+    bridge.published = []
+    jest.advanceTimersByTime(3000)
+    await flush()
+    expect(bridge.published.map((p) => p.topic)).not.toContain('/controller/run_actionset')
+    session.dispose()
+  })
+
+  it('keeps a stop owed when the probe that answers was sent before it', async () => {
+    const { bridge, session } = make(spider)
+    bridge.answer = () => Promise.reject(new Error('timed out'))
+    session.start()
+    bridge.setStatus('connected')
+    await flush()
+    // the next probe leaves, then the app goes to the background before it is answered
+    let answer: (v: object) => void = () => {}
+    bridge.answer = () => new Promise((resolve) => (answer = resolve))
+    jest.advanceTimersByTime(3000)
+    session.pause()
+    answer({})
+    await flush()
+    // that answer says nothing of the stop sent after it: still owed on a redial
+    bridge.setStatus('disconnected')
+    bridge.published = []
+    bridge.setStatus('connected')
+    expect(bridge.published.map((p) => p.topic)).toContain('/controller/run_actionset')
   })
 
   it('times a mode from when its last answered heartbeat was sent, the safe side on a slow link', async () => {

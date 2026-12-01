@@ -117,7 +117,7 @@ export default function Modes() {
         {[0, 1].map((row) => (
           <XStack key={row} flex={1} gap="4">
             {modes.slice(row * columns, row * columns + columns).map((m) => (
-              <ModeCard key={m.id} mode={m} busy={busy === m.id} disabled={stopped || busy !== null} onStart={() => start(m)} />
+              <ModeCard key={m.id} mode={m} busy={busy === m.id} disabled={stopped || busy !== null || status !== "connected" || !linkOk} onStart={() => start(m)} />
             ))}
           </XStack>
         ))}

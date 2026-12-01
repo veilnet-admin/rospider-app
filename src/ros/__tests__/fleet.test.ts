@@ -135,11 +135,10 @@ describe('Fleet', () => {
     expect(fleet.session('r')?.getState().stopped).toBe(true)
   })
 
-  it('sends a stop the robot missed while offline over the link an edit opens', () => {
+  it('sends the stop an offline robot missed over the link an edit opens', () => {
     const { fleet, bridges } = make([spider])
     fleet.start()
-    // offline when the app went to the background: the action-group stop is owed
-    fleet.pauseAll()
+    // never connected: the stop the old session sends as the edit replaces it is owed
     fleet.update('s', { ...spider, host: '192.168.4.10' })
     const next = bridges.at(-1)!
     next.connected()

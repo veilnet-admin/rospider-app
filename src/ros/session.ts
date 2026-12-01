@@ -86,6 +86,9 @@ export class RobotSession {
   private pendingStop = false
   // modes stood down while the robot could not hear it: told to exit when the link is back
   private pendingExits: ModeDef[] = []
+  // bumped by every stand-down the robot may not hear: an answer to a probe sent before it
+  // says nothing of it, so only a later probe's answer settles what is owed
+  private owedSince = 0
   private disposed = false
 
   // `options` carries over what a replaced session for the same robot still owed it (carryOver)
@@ -170,13 +173,19 @@ export class RobotSession {
 
   async enterMode(mode: ModeDef) {
     if (this.state.stopped) throw new Error('Stopped: resume first')
+    // on a failing link the start may be lost, and a stop or exit still owed could land after it
+    if (this.state.status !== 'connected' || !this.state.linkOk) throw new Error('The link to the robot is failing')
     // a stand-down (STOP, the app leaving, the robot leaving the fleet) while this awaits cuts it off
     const cutoffs = this.state.cutoffs
     const cutOff = () => this.disposed || this.state.cutoffs !== cutoffs
     const current = this.state.activeMode
     if (current && current.id !== mode.id) await this.exitMode()
     if (cutOff()) throw new Error('Stopped before the mode started')
-    this.robot.stopMotion()
+    // settle what is still owed now, ahead of the start, so none of it can follow the start
+    this.pendingExits = this.pendingExits.filter((m) => m.id !== mode.id)
+    this.sendOwedExits()
+    if (this.pendingStop) this.sendOwed()
+    else this.robot.stopMotion()
     const sentAt = Date.now()
     await this.robot.enterMode(mode)
     if (cutOff()) {
@@ -200,6 +209,7 @@ export class RobotSession {
     // offline, or on a link that stopped answering though its socket is open: the robot may
     // not hear this, so it is sent again once the robot answers
     if (this.state.status !== 'connected' || !this.state.linkOk) {
+      this.owedSince += 1
       this.pendingStop = true
       if (mode) this.pendingExits.push(mode)
     }
@@ -271,14 +281,18 @@ export class RobotSession {
   private probe() {
     const started = Date.now()
     const generation = this.probeGeneration
+    const owedSince = this.owedSince
     this.robot
       .ping(PING_TIMEOUT_MS)
       .then(() => {
         if (this.disposed || generation !== this.probeGeneration) return
         this.misses = 0
-        // the link came back without a redial: resend what was said while it failed
-        if (this.pendingStop) this.sendOwed()
-        this.sendOwedExits()
+        // the link came back without a redial: resend what was said while it failed, once
+        // the robot has answered a probe sent after it
+        if (owedSince === this.owedSince) {
+          if (this.pendingStop) this.sendOwed()
+          this.sendOwedExits()
+        }
         const now = Date.now()
         this.set({ rtt: now - started, linkOk: true, lastSeenAt: now })
       })
