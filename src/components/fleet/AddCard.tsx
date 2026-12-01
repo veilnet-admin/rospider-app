@@ -10,14 +10,16 @@ import { usePalette } from '@/hooks/usePalette'
 import { validateDraft, type FormErrors, type RobotDraft, type RobotForm } from '@/ros/fleetStore'
 import { makeBridge, useFleet, useRobots } from '@/ros/FleetProvider'
 import { probeRobot, type ProbeResult } from '@/ros/probe'
-import { PROFILES } from '@/ros/profiles'
+import { PROFILES, type RobotType } from '@/ros/profiles'
 
 import { RobotFields, TypePicker } from './RobotFormView'
 import { CARD_LOW_RES } from './FleetCard'
 
 type Step = { kind: 'form' } | { kind: 'checking'; draft: RobotDraft } | { kind: 'checked'; draft: RobotDraft; result: ProbeResult }
 
-const BLANK: RobotForm = { name: '', type: 'spider', host: '', bridgePort: '9090', videoPort: '8080' }
+// a new robot is named after its type until the name is changed
+const typeName = (type: RobotType) => PROFILES[type].label.split(' ')[0]
+const BLANK: RobotForm = { name: typeName('spider'), type: 'spider', host: '', bridgePort: '9090', videoPort: '8080' }
 
 // The last card in the fleet row. At rest it invites; opened, it becomes the form, then the checks.
 export function AddCard({ open, onOpen, onClose, canCancel }: { open: boolean; onOpen: () => void; onClose: () => void; canCancel: boolean }) {
@@ -81,7 +83,7 @@ function AddFlow({ onClose, canCancel }: { onClose: () => void; canCancel: boole
       <>
         <TypePicker
           value={form.type}
-          onChange={(type) => setForm((f) => ({ ...f, type, name: f.name || PROFILES[type].label.split(' ')[0] }))}
+          onChange={(type) => setForm((f) => ({ ...f, type, name: !f.name || f.name === typeName(f.type) ? typeName(type) : f.name }))}
         />
         <YStack p="4" gap="3">
           <RobotFields form={form} errors={errors} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />
@@ -97,13 +99,14 @@ function AddFlow({ onClose, canCancel }: { onClose: () => void; canCancel: boole
   const { draft } = step
   const result = step.kind === 'checked' ? step.result : null
   const allOk = result !== null && result.bridge.ok && result.video.ok && result.type.ok
-  const url = `http://${draft.host}:${draft.videoPort}/stream?topic=${PROFILES[draft.type].feeds.rgb}&width=${CARD_LOW_RES.width}&quality=${CARD_LOW_RES.quality}`
+  const { camera, feeds } = PROFILES[draft.type]
+  const url = `http://${draft.host}:${draft.videoPort}/stream?topic=${feeds.rgb}&width=${CARD_LOW_RES.width}&height=${Math.round((CARD_LOW_RES.width * camera.height) / camera.width)}&quality=${CARD_LOW_RES.quality}`
 
   return (
     <>
       <View flex={1} minH={190} bg="video">
         {allOk ? (
-          <MjpegView url={url} compact />
+          <MjpegView url={url} compact fit="cover" />
         ) : (
           <YStack flex={1} items="center" justify="center">
             <CameraIcon size={40} color="#5d6574" />

@@ -81,7 +81,7 @@ function PickedVideo({ session, onTake }: { session: RobotSession; onTake: () =>
   return (
     <View h={162} bg="video">
       {online ? (
-        <MjpegView key={status} url={session.videoUrl(session.profile.feeds.rgb, CARD_LOW_RES)} compact />
+        <MjpegView key={status} url={session.videoUrl(session.profile.feeds.rgb, CARD_LOW_RES)} compact fit="cover" />
       ) : (
         <YStack flex={1} items="center" justify="center">
           <Text fontSize="sm" opacity={0.7}>

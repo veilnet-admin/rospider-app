@@ -34,6 +34,8 @@ export type Profile = {
   // 'stream': the chassis holds the last command, so commands stream while moving
   driveStyle: 'changes' | 'stream'
   feeds: { rgb: string; ir: string; depth: string }
+  // the camera's frame, so a scaled-down stream keeps its shape
+  camera: { width: number; height: number }
   scanTopic: string
   batteryTopic: string
   modes: ModeDef[]
@@ -65,6 +67,7 @@ export const PROFILES: Record<RobotType, Profile> = {
       ir: '/depth_cam/ir/image',
       depth: '/depth_cam/depth/image_raw',
     },
+    camera: { width: 640, height: 400 },
     scanTopic: '/scan',
     batteryTopic: '/ros_robot_controller/battery',
     arm: true,
@@ -135,6 +138,7 @@ export const PROFILES: Record<RobotType, Profile> = {
       ir: '/depth_cam/ir0/image_raw',
       depth: '/depth_cam/depth0/image_raw',
     },
+    camera: { width: 640, height: 400 },
     scanTopic: '/scan',
     batteryTopic: '/ros_robot_controller/battery',
     arm: false,

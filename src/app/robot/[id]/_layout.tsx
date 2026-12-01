@@ -43,7 +43,7 @@ function StoppedOverlay() {
         <Text fontSize="2xl" fontWeight="600">
           {session.entry.name} stopped
         </Text>
-        <Text fontSize="base" lineHeight={24} text="center" color="color" opacity={0.85}>
+        <Text fontSize="base" lineHeight={1.5} text="center" color="color" opacity={0.85}>
           Motion, actions and modes are halted. Controls stay locked until you resume.
         </Text>
         <YStack self="stretch" mt="2">

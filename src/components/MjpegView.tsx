@@ -12,12 +12,14 @@ type Props = {
   colorize?: 'depth'
   // a small tile: no retry button, just a quiet notice
   compact?: boolean
+  // 'cover' fills the box and crops the edges; 'contain' (the default) shows the whole picture
+  fit?: 'contain' | 'cover'
 }
 
 // web_video_server squeezes mono16 depth (mm) into 8 bits by about /256, so a
 // room-scale scene arrives as levels 0-15: near black. This filter stretches
-// each level into one 256 mm band and colors it: black is no reading, red is
-// near, blue is about 3.75 m. It works on the rendered stream, so the
+// each level into one 256 mm band and colors it: no reading is transparent, red
+// is near, blue is about 3.75 m. It works on the rendered stream, so the
 // cross-origin image never needs to be read.
 export const DEPTH_BAND_MM = 256
 export const DEPTH_COLORS = [
@@ -26,6 +28,7 @@ export const DEPTH_COLORS = [
 ]
 const DEPTH_FILTER = `<svg width="0" height="0" style="position:absolute"><filter id="depth" color-interpolation-filters="sRGB">
 <feComponentTransfer><feFuncR type="linear" slope="16"/><feFuncG type="linear" slope="16"/><feFuncB type="linear" slope="16"/></feComponentTransfer>
+<feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 64 0 0 0 0"/>
 <feComponentTransfer>
 <feFuncR type="discrete" tableValues="0 0.478 0.702 0.859 0.949 0.984 0.965 0.886 0.714 0.494 0.259 0.122 0.157 0.247 0.275 0.243"/>
 <feFuncG type="discrete" tableValues="0 0.016 0.118 0.227 0.396 0.561 0.718 0.847 0.945 0.988 0.949 0.847 0.71 0.545 0.376 0.22"/>
@@ -36,23 +39,25 @@ const DEPTH_FILTER = `<svg width="0" height="0" style="position:absolute"><filte
 const OVERLAY_OPACITY = 0.5
 
 // web_video_server streams multipart MJPEG, which an <img> in a WebView renders natively
-export function MjpegView({ url, overlayUrl, onTap, colorize, compact }: Props) {
+export function MjpegView({ url, overlayUrl, onTap, colorize, compact, fit = 'contain' }: Props) {
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
   const filtered = colorize === 'depth' || overlayUrl
-  // the overlay is stretched to the picture's frame: the two cameras sit a little
-  // apart, so near the edges the colors can be a few centimetres off
+  // the overlay is scaled exactly as the picture is: both robots' depth and colour
+  // streams share one frame size, but the two cameras sit a little apart, so near
+  // the edges the colors can be a few centimetres off
   const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;height:100%;background:#050608;overflow:hidden}body{display:flex;align-items:center;justify-content:center}
-#w{position:relative;line-height:0}#v{max-width:100vw;max-height:100vh;object-fit:contain}
-#d{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:fill;opacity:${OVERLAY_OPACITY};filter:url(#depth);pointer-events:none}</style>
+#w{position:relative;width:100vw;height:100vh;line-height:0}#v,#d{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:${fit}}
+#d{opacity:${OVERLAY_OPACITY};filter:url(#depth);pointer-events:none}</style>
 </head><body>${filtered ? DEPTH_FILTER : ''}<div id="w"><img id="v" src="${url}"${colorize === 'depth' ? ' style="filter:url(#depth)"' : ''}>${
     overlayUrl ? `<img id="d" src="${overlayUrl}">` : ''
   }</div>
 <script>
 var v=document.getElementById('v');
-v.addEventListener('click',function(e){var r=v.getBoundingClientRect();window.ReactNativeWebView.postMessage(JSON.stringify({x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height}))});
+function shown(){var r=v.getBoundingClientRect(),iw=v.naturalWidth,ih=v.naturalHeight;if(!iw||!ih)return r;var k=Math.min(r.width/iw,r.height/ih),w=iw*k,h=ih*k;return{left:r.left+(r.width-w)/2,top:r.top+(r.height-h)/2,width:w,height:h}}
+v.addEventListener('click',function(e){var r=shown(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;if(x<0||x>1||y<0||y>1)return;window.ReactNativeWebView.postMessage(JSON.stringify({x:x,y:y}))});
 v.onerror=function(){window.ReactNativeWebView.postMessage(JSON.stringify({error:true}))};
 </script></body></html>`
 

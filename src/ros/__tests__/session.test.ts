@@ -142,7 +142,7 @@ describe('RobotSession', () => {
   it('builds low-resolution stream addresses for the fleet cards', () => {
     const { session } = make(rover)
     expect(session.videoUrl('/depth_cam/rgb0/image_raw', { width: 320, quality: 40 })).toBe(
-      'http://192.168.4.186:8080/stream?topic=/depth_cam/rgb0/image_raw&width=320&quality=40'
+      'http://192.168.4.186:8080/stream?topic=/depth_cam/rgb0/image_raw&width=320&height=200&quality=40'
     )
   })
 })

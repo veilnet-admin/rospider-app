@@ -97,9 +97,12 @@ export class RobotSession {
     this.listeners.clear()
   }
 
-  videoUrl(topic: string, opts?: { width: number; quality: number }) {
+  // a camera stream; `small` scales it to that width, keeping the camera's shape, at low quality
+  videoUrl(topic: string, small?: { width: number; quality: number }) {
     const base = `http://${this.entry.host}:${this.entry.videoPort}/stream?topic=${topic}`
-    return opts ? `${base}&width=${opts.width}&quality=${opts.quality}` : base
+    if (!small) return base
+    const { width, height } = this.profile.camera
+    return `${base}&width=${small.width}&height=${Math.round((small.width * height) / width)}&quality=${small.quality}`
   }
 
   // stop moving without locking the controls: leaving a screen, the app going to the background

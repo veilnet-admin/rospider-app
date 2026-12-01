@@ -51,14 +51,13 @@ export function ChipGroup<T extends string>({ options, value, onChange, label, a
         return (
           <View
             key={option.value}
-            theme={selected ? 'accent' : undefined}
             h={44}
             minW={56}
             px="3"
             items="center"
             justify="center"
             rounded="lg"
-            bg={selected ? 'background' : 'transparent'}
+            bg={selected ? 'accent-background' : 'transparent'}
             role="radio"
             aria-checked={selected}
             aria-disabled={disabled}

@@ -139,7 +139,7 @@ export default function Modes() {
           {mode.feed ? (
             <MjpegView url={session.videoUrl(mode.feed)} onTap={mode.kind === "color" ? pickColor : undefined} />
           ) : (
-            <Text theme="dark" maxW={360} p="6" fontSize="lg" lineHeight={27} text="center" color="color" opacity={0.85}>
+            <Text theme="dark" maxW={360} p="6" fontSize="lg" lineHeight={1.5} text="center" color="color" opacity={0.85}>
               {mode.kind === "lidar" ? "The robot is using its LiDAR. Watch the scan on the Sensors tab." : mode.hint}
             </Text>
           )}

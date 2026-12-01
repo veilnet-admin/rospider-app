@@ -11,21 +11,20 @@ type Props = {
 export function PrimaryButton({ label, onPress, flex, size = 'lg', disabled }: Props) {
   return (
     <View
-      theme="accent"
       flex={flex ? 1 : undefined}
       h={size === 'lg' ? 56 : 48}
       px="6"
       items="center"
       justify="center"
       rounded={size === 'lg' ? '2xl' : 'xl'}
-      bg="background"
+      bg="accent-background"
       opacity={disabled ? 0.5 : 1}
       scale="press:0.98"
       role="button"
       aria-disabled={disabled}
       onPress={disabled ? undefined : onPress}
     >
-      <Text fontSize={size === 'lg' ? 'lg' : 'base'} fontWeight="600" color="color">
+      <Text fontSize={size === 'lg' ? 'lg' : 'base'} fontWeight="600" color="accent-color">
         {label}
       </Text>
     </View>

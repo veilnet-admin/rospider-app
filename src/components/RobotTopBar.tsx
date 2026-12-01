@@ -54,10 +54,10 @@ export function RobotTopBar() {
         >
           <RobotGlyph body={profile.body} size={28} color={ink} strokeWidth={2.8} />
           <YStack>
-            <Text fontSize="base" fontWeight="600" lineHeight={18}>
+            <Text fontSize="base" fontWeight="600">
               {entry.name}
             </Text>
-            <Mono fontSize="xs" opacity={0.7} lineHeight={14}>
+            <Mono fontSize="xs" opacity={0.7}>
               {entry.host}
             </Mono>
           </YStack>

@@ -111,8 +111,8 @@ export function Joystick({ width, height, knob, axis, shape = 'round', label, di
           <View position="absolute" w={1} h={height - 20} bg="border-color" />
         )}
         <Animated.View style={[{ width: knob, height: knob }, knobStyle]}>
-          <View theme="accent" flex={1} rounded="full" bg="background" borderWidth={3} borderColor="accent-background" items="center" justify="center">
-            <View w={knob * 0.36} h={knob * 0.36} rounded="full" borderWidth={2} borderColor="color" opacity={0.5} />
+          <View flex={1} rounded="full" bg="accent-background" borderWidth={3} borderColor="brand-300" items="center" justify="center">
+            <View w={knob * 0.36} h={knob * 0.36} rounded="full" borderWidth={2} borderColor="white" opacity={0.5} />
           </View>
         </Animated.View>
       </View>

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Input, Label, Text, View, XStack, YStack } from 'tamagui'
+import { Input, Text, View, XStack, YStack } from 'tamagui'
 
 import { RobotGlyph } from '@/components/icons'
 import { usePalette } from '@/hooks/usePalette'
@@ -19,13 +19,12 @@ export function TypePicker({ value, onChange }: { value: RobotType; onChange: (t
         return (
           <YStack
             key={type}
-            theme={selected ? 'accent' : undefined}
             flex={1}
             items="center"
             justify="center"
             gap="2"
             rounded="xl"
-            bg="background"
+            bg={selected ? 'brand-900' : 'background'}
             borderWidth={2}
             borderColor={selected ? 'brand-500' : 'border-color'}
             role="radio"
@@ -33,11 +32,11 @@ export function TypePicker({ value, onChange }: { value: RobotType; onChange: (t
             aria-label={profile.label}
             onPress={() => onChange(type)}
           >
-            <RobotGlyph body={profile.body} size={64} color={ink} strokeWidth={1.9} />
-            <Text fontSize="base" fontWeight="600" text="center">
+            <RobotGlyph body={profile.body} size={64} color={selected ? '#ffffff' : ink} strokeWidth={1.9} />
+            <Text fontSize="base" fontWeight="600" text="center" color={selected ? 'white' : 'color'}>
               {profile.label}
             </Text>
-            <Text fontSize="xs" opacity={0.7} text="center" px="2">
+            <Text fontSize="xs" opacity={0.75} text="center" px="2" color={selected ? 'white' : 'color'}>
               {profile.body === 'walker' ? 'Hexapod, arm' : 'Wheeled rover'}
             </Text>
           </YStack>
@@ -121,11 +120,12 @@ function Field(props: {
 }) {
   return (
     <YStack flex={1} minW={0} gap="1">
-      <Label htmlFor={props.id} fontSize="xs" fontWeight="500" opacity={0.75} lineHeight={16}>
+      <Text fontSize="xs" fontWeight="500" opacity={0.75}>
         {props.label}
-      </Label>
+      </Text>
       <Input
         id={props.id}
+        aria-label={props.label}
         value={props.value}
         onChangeText={props.onChange}
         autoCapitalize="none"

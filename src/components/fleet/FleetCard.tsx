@@ -34,7 +34,7 @@ export function FleetCard({ entry }: { entry: RobotEntry }) {
   if (view === 'edit') return <EditCard entry={entry} onDone={() => setView('card')} />
 
   const battery = batteryReading(state.batteryMv)
-  const link = online ? (state.rtt !== null ? `${state.rtt} ms` : '…') : state.status === 'connecting' ? 'Connecting' : 'Offline'
+  const link = online ? (state.rtt !== null ? `${state.rtt} ms` : '…') : 'Offline'
   const mode = state.stopped ? 'Stopped' : state.activeMode ? state.activeMode.name : online ? 'Manual' : '—'
   const lastSeen = state.lastSeenAt ? new Date(state.lastSeenAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null
 
@@ -43,7 +43,7 @@ export function FleetCard({ entry }: { entry: RobotEntry }) {
       <View flex={1} minH={190} bg={online ? 'video' : 'color-1'}>
         {online ? (
           <>
-            <MjpegView key={`${state.status}`} url={session.videoUrl(profile.feeds.rgb, CARD_LOW_RES)} compact />
+            <MjpegView key={`${state.status}`} url={session.videoUrl(profile.feeds.rgb, CARD_LOW_RES)} compact fit="cover" />
             <Badge position="left">
               <View w={7} h={7} rounded="full" bg="ok-400" />
               <Text fontSize="xs" fontWeight="600" color="white">
@@ -62,7 +62,7 @@ export function FleetCard({ entry }: { entry: RobotEntry }) {
           <YStack flex={1} items="center" justify="center" gap="2">
             <OfflineIcon color="#7c8494" />
             <Text fontSize="base" fontWeight="600">
-              {state.status === 'connecting' ? 'Connecting…' : 'Offline'}
+              Offline
             </Text>
             <Muted>{lastSeen ? `Last seen ${lastSeen} · retrying` : 'Retrying'}</Muted>
           </YStack>
