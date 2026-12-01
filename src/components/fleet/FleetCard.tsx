@@ -182,7 +182,7 @@ function EditCard({ entry, onDone }: { entry: RobotEntry; onDone: () => void }) 
     <YStack flex={1} rounded="2xl" overflow="hidden" bg="color-2" borderWidth={1} borderColor="border-color">
       <TypePicker value={form.type} onChange={(type) => setForm((f) => changeType(f, type))} />
       <YStack p="4" gap="3">
-        <RobotFields form={form} errors={errors} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />
+        <RobotFields form={form} errors={errors} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} onSubmit={save} />
         <XStack gap="2.5">
           <SecondaryButton size="md" label="Cancel" onPress={onDone} />
           <PrimaryButton flex size="md" label="Save" onPress={save} />

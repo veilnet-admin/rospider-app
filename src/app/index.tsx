@@ -1,6 +1,6 @@
 import { useIsFocused } from "expo-router";
 import { useRef, useState } from "react";
-import { ScrollView, useWindowDimensions } from "react-native";
+import { KeyboardAvoidingView, ScrollView, useWindowDimensions } from "react-native";
 import { Text, View, XStack, YStack } from "tamagui";
 
 import { StopButton } from "@/components/Buttons";
@@ -58,6 +58,9 @@ export default function FleetScreen() {
         <StopButton label="STOP ALL" a11yLabel="Stop every robot" onPress={() => fleet.stopAll()} />
       </XStack>
 
+      {/* the app is edge-to-edge, so the window does not shrink for the keyboard: the cards do,
+          keeping the add and edit forms at their foot in sight */}
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
       <ScrollView
         ref={scroller}
         horizontal
@@ -77,6 +80,7 @@ export default function FleetScreen() {
           <AddCard open={adding || empty} onOpen={openAdd} onClose={() => setAdding(false)} canCancel={!empty} />
         </View>
       </ScrollView>
+      </KeyboardAvoidingView>
     </YStack>
   );
 }

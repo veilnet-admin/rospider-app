@@ -60,17 +60,20 @@ export function RobotFields({
   form,
   errors,
   onChange,
+  onSubmit,
 }: {
   form: RobotForm
   errors: FormErrors
   onChange: (patch: Partial<RobotForm>) => void
+  // the keyboard's Go key: Connect or Save, as the button below the fields would
+  onSubmit: () => void
 }) {
   const [portsOpen, setPortsOpen] = useState(false)
   const portError = errors.bridgePort ?? errors.videoPort
   return (
     <YStack gap="2.5">
       <XStack gap="2.5">
-        <Field id="robot-name" label="Name" value={form.name} error={errors.name} onChange={(name) => onChange({ name })} />
+        <Field id="robot-name" label="Name" value={form.name} error={errors.name} onChange={(name) => onChange({ name })} onSubmit={onSubmit} />
         <Field
           id="robot-address"
           label="Address"
@@ -78,6 +81,7 @@ export function RobotFields({
           error={errors.host}
           mono
           keyboard="url"
+          onSubmit={onSubmit}
           onChange={(host) => onChange({ host })}
         />
       </XStack>
@@ -90,6 +94,7 @@ export function RobotFields({
             error={errors.bridgePort}
             mono
             keyboard="number-pad"
+            onSubmit={onSubmit}
             onChange={(bridgePort) => onChange({ bridgePort })}
           />
           <Field
@@ -99,6 +104,7 @@ export function RobotFields({
             error={errors.videoPort}
             mono
             keyboard="number-pad"
+            onSubmit={onSubmit}
             onChange={(videoPort) => onChange({ videoPort })}
           />
         </XStack>
@@ -126,6 +132,7 @@ function Field(props: {
   mono?: boolean
   keyboard?: 'url' | 'number-pad'
   onChange: (value: string) => void
+  onSubmit: () => void
 }) {
   return (
     <YStack flex={1} minW={0} gap="1">
@@ -137,6 +144,8 @@ function Field(props: {
         aria-label={props.label}
         value={props.value}
         onChangeText={props.onChange}
+        returnKeyType="go"
+        onSubmitEditing={props.onSubmit}
         autoCapitalize="none"
         autoCorrect={false}
         keyboardType={props.keyboard ?? 'default'}

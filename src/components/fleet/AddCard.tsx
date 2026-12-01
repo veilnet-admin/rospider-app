@@ -86,7 +86,7 @@ function AddFlow({ onClose, canCancel }: { onClose: () => void; canCancel: boole
           onChange={(type) => setForm((f) => changeType(f, type))}
         />
         <YStack p="4" gap="3">
-          <RobotFields form={form} errors={errors} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />
+          <RobotFields form={form} errors={errors} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} onSubmit={connect} />
           <XStack gap="2.5">
             {canCancel ? <SecondaryButton size="md" label="Cancel" onPress={onClose} /> : null}
             <PrimaryButton flex size="md" label="Connect" onPress={connect} />
