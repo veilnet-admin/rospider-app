@@ -1,3 +1,4 @@
+import { Redirect } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator } from "react-native";
 import { ScrollView, Text, View, XStack, YStack } from "tamagui";
@@ -5,11 +6,15 @@ import { ScrollView, Text, View, XStack, YStack } from "tamagui";
 import { InfoIcon, PlayIcon, SquareStopIcon } from "@/components/icons";
 import { Muted, PanelTitle } from "@/components/Panel";
 import { usePalette } from "@/hooks/usePalette";
-import { useRos, useTopic } from "@/ros/RosProvider";
+import { robotHref } from "@/navigation";
+import { useRobot, useSessionState } from "@/ros/FleetProvider";
+import { controlsBlocked } from "@/ros/session";
 
 type Action = { id: string; name: string };
 
 const COLUMNS = 4;
+
+const now = () => Date.now();
 
 // action groups stored on the robot; dances are special-cased by move_controller
 const GROUPS: { title: string; note?: string; actions: Action[] }[] = [
@@ -58,30 +63,39 @@ function rows<T>(items: T[], size: number): (T | null)[][] {
 }
 
 export default function Actions() {
-  const { robot, stopped } = useRos();
-  const [running, setRunning] = useState<Action | null>(null);
+  const session = useRobot();
+  const { robot, profile } = session;
+  const state = useSessionState(session);
+  // an action group fights a mode for the servos, and cannot be sent without a link
+  const unavailable = controlsBlocked(state);
+  // the action started, and the stand-down count when it was: a later STOP or pause ends it
+  const [started, setStarted] = useState<{ action: Action; cutoffs: number } | null>(null);
   const startedAt = useRef(0);
-  const complete = useTopic<{ data: boolean }>("/action_complete", "std_msgs/msg/Bool");
 
-  useEffect(() => {
-    // ignore a completion that belongs to the previous action
-    if (complete?.data && running && Date.now() - startedAt.current > 500) setRunning(null);
-  }, [complete, running]);
+  // the robot reports when an action group finishes; ignore a report that belongs to the previous one
+  useEffect(
+    () =>
+      session.bridge.subscribe("/action_complete", "std_msgs/msg/Bool", (msg: { data: boolean }) => {
+        if (msg.data && now() - startedAt.current > 500) setStarted(null);
+      }),
+    [session]
+  );
 
-  useEffect(() => {
-    if (stopped) setRunning(null);
-  }, [stopped]);
+  const running = started && started.cutoffs === state.cutoffs ? started.action : null;
 
   const run = (action: Action) => {
-    startedAt.current = Date.now();
-    setRunning(action);
-    robot.runAction(action.id);
+    if (!robot.runAction(action.id)) return;
+    startedAt.current = now();
+    setStarted({ action, cutoffs: state.cutoffs });
   };
 
   const stop = () => {
     robot.runAction("stop");
-    setRunning(null);
+    setStarted(null);
   };
+
+  // only robots with action groups have this tab; a link straight here goes to Drive
+  if (!profile.actions) return <Redirect href={robotHref(session.entry.id)} />;
 
   return (
     <YStack flex={1} p="6" gap="5">
@@ -100,7 +114,7 @@ export default function Actions() {
                       key={action.id}
                       action={action}
                       active={running?.id === action.id}
-                      disabled={stopped}
+                      disabled={unavailable}
                       onPress={() => run(action)}
                     />
                   ) : (
@@ -120,7 +134,7 @@ export default function Actions() {
 }
 
 function ActionTile({ action, active, disabled, onPress }: { action: Action; active: boolean; disabled: boolean; onPress: () => void }) {
-  const { accent, ink } = usePalette();
+  const { ink } = usePalette();
   return (
     <XStack
       theme="level2"
@@ -137,6 +151,7 @@ function ActionTile({ action, active, disabled, onPress }: { action: Action; act
       opacity={disabled ? 0.5 : 1}
       scale="press:0.98"
       role="button"
+      aria-disabled={disabled}
       aria-label={active ? `${action.name}, running` : `Run ${action.name}`}
       onPress={disabled ? undefined : onPress}
     >
@@ -145,13 +160,13 @@ function ActionTile({ action, active, disabled, onPress }: { action: Action; act
           {action.name}
         </Text>
         {active ? (
-          <Text fontSize="sm" fontWeight="500" color={accent}>
+          <Text fontSize="sm" fontWeight="500" color="accent-background">
             Running
           </Text>
         ) : null}
       </YStack>
       {active ? (
-        <View theme="accent" w={44} h={44} rounded="full" items="center" justify="center" bg="background">
+        <View w={44} h={44} rounded="full" items="center" justify="center" bg="accent-background">
           <ActivityIndicator color="#ffffff" />
         </View>
       ) : (
@@ -199,14 +214,14 @@ function StatusBar({ running, onStop }: { running: Action | null; onStop: () => 
         px="5"
         rounded="xl"
         borderWidth={1}
-        borderColor="stop-text"
+        style={{ borderColor: stop }}
         scale="press:0.98"
         role="button"
         aria-label="Stop action"
         onPress={onStop}
       >
         <SquareStopIcon size={18} color={stop} />
-        <Text fontSize="base" fontWeight="600" color="stop-text">
+        <Text fontSize="base" fontWeight="600" style={{ color: stop }}>
           Stop action
         </Text>
       </XStack>

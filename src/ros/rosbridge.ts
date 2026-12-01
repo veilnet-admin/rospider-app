@@ -19,6 +19,19 @@ type PendingCall = {
 
 const RECONNECT_DELAY_MS = 1500
 
+// An unanswered bus-servo read hangs the robot's motor driver until it is rebooted.
+const FORBIDDEN_SERVICES = ['/ros_robot_controller/bus_servo/get_state']
+
+// rosbridge resolves a name the way ROS does: relative names from the root, repeated and
+// trailing slashes ignored
+const resolveName = (name: string) => `/${name.split('/').filter(Boolean).join('/')}`
+
+// What sessions, commands and the add checks need from a bridge; tests pass a fake.
+export type BridgeLike = Pick<
+  RosBridge,
+  'autoReconnect' | 'getStatus' | 'onStatus' | 'connect' | 'reconnect' | 'disconnect' | 'publish' | 'subscribe' | 'callService'
+>
+
 export class RosBridge {
   private ws: WebSocket | null = null
   private url = ''
@@ -33,10 +46,6 @@ export class RosBridge {
 
   getStatus() {
     return this.status
-  }
-
-  getUrl() {
-    return this.url
   }
 
   onStatus(listener: (status: BridgeStatus) => void) {
@@ -101,6 +110,10 @@ export class RosBridge {
   callService<T = any>(service: string, args: object = {}, timeoutMs = 5000): Promise<T> {
     const id = this.id('call')
     return new Promise<T>((resolve, reject) => {
+      if (FORBIDDEN_SERVICES.includes(resolveName(service))) {
+        reject(new Error(`${service} is never called: it can hang the robot's motor driver`))
+        return
+      }
       if (this.status !== 'connected') {
         reject(new Error(`Not connected, cannot call ${service}`))
         return
@@ -122,8 +135,8 @@ export class RosBridge {
 
     ws.onopen = () => {
       if (this.ws !== ws) return
-      this.setStatus('connected')
       // a new socket has no server-side state: restore advertisements and subscriptions
+      // first, so what listeners send on hearing 'connected' goes out on an advertised topic
       const topics = [...this.advertised.entries()]
       this.advertised.clear()
       for (const [topic, type] of topics) {
@@ -131,6 +144,7 @@ export class RosBridge {
         this.send({ op: 'advertise', id: this.id('advertise'), topic, type })
       }
       for (const [topic, sub] of this.subscriptions) this.sendSubscribe(topic, sub)
+      this.setStatus('connected')
     }
 
     ws.onmessage = (event) => {

@@ -18,15 +18,13 @@ type ChipGroupProps<T extends string> = {
   options: Option<T>[]
   value: T
   onChange: (value: T) => void
-  // shown as a small caption in front of the options
-  label?: string
-  // read out instead of the caption when there is none
-  a11yLabel?: string
+  // shown as a small caption in front of the options, and read out
+  label: string
   disabled?: boolean
 }
 
 // a compact segmented control for the camera overlay
-export function ChipGroup<T extends string>({ options, value, onChange, label, a11yLabel, disabled }: ChipGroupProps<T>) {
+export function ChipGroup<T extends string>({ options, value, onChange, label, disabled }: ChipGroupProps<T>) {
   return (
     <XStack
       theme="dark"
@@ -39,26 +37,23 @@ export function ChipGroup<T extends string>({ options, value, onChange, label, a
       borderColor={GLASS_BORDER}
       opacity={disabled ? 0.5 : 1}
       role="radiogroup"
-      aria-label={label ?? a11yLabel}
+      aria-label={label}
     >
-      {label ? (
-        <View pl="2.5" pr="2">
-          <PanelTitle>{label}</PanelTitle>
-        </View>
-      ) : null}
+      <View pl="2.5" pr="2">
+        <PanelTitle>{label}</PanelTitle>
+      </View>
       {options.map((option) => {
         const selected = option.value === value
         return (
           <View
             key={option.value}
-            theme={selected ? 'accent' : undefined}
             h={44}
             minW={56}
             px="3"
             items="center"
             justify="center"
             rounded="lg"
-            bg={selected ? 'background' : 'transparent'}
+            bg={selected ? 'accent-background' : 'transparent'}
             role="radio"
             aria-checked={selected}
             aria-disabled={disabled}

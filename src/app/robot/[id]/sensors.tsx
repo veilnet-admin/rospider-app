@@ -4,8 +4,9 @@ import { Text, View, XStack, YStack } from "tamagui";
 import { SecondaryButton } from "@/components/Buttons";
 import { Mono, Muted, Panel, PanelTitle } from "@/components/Panel";
 import { usePalette } from "@/hooks/usePalette";
-import { rollPitchYaw, yawFromQuaternion, type Imu, type LaserScan, type Odometry, type ServoStateList } from "@/ros/robot";
-import { useRos, useTopic } from "@/ros/RosProvider";
+import { ARM, rollPitchYaw, yawFromQuaternion, type Imu, type LaserScan, type Odometry, type ServoStateList } from "@/ros/commands";
+import { useRobot, useTopic } from "@/ros/FleetProvider";
+import { nearestObstacle, scanPath, scanPoints } from "@/ros/telemetry";
 
 type Leg = { name: string; ids: [number, number, number] };
 
@@ -21,15 +22,12 @@ const RIGHT_LEGS: Leg[] = [
   { name: "RR", ids: [18, 16, 14] },
 ];
 const ARM_SERVOS: { name: string; id: number }[] = [
-  { name: "J1", id: 19 },
-  { name: "J2", id: 20 },
-  { name: "J3", id: 21 },
-  { name: "J4", id: 22 },
-  { name: "J5", id: 23 },
-  { name: "Grip", id: 24 },
+  ...ARM.joints.map((id, i) => ({ name: `J${i + 1}`, id })),
+  { name: "Grip", id: ARM.gripperId },
 ];
 const PARTS = ["Coxa", "Femur", "Tibia"];
-const SERVO_COUNT = 24;
+// eighteen leg servos, then the arm's joints and gripper
+const SERVO_COUNT = 18 + ARM.joints.length + 1;
 
 const deg = (rad: number) => `${((rad * 180) / Math.PI).toFixed(1)}°`;
 
@@ -38,32 +36,13 @@ const CENTER = PLOT / 2;
 const PX_PER_M = 52;
 const MAX_RANGE_M = 4;
 
-const DIRECTIONS = ["ahead", "front-left", "left", "rear-left", "behind", "rear-right", "right", "front-right"];
-
-// closest valid return, with its bearing in words (laser frame: 0 ahead, positive to the left)
-function nearestObstacle(scan: LaserScan | null) {
-  if (!scan) return null;
-  let range = Infinity;
-  let angle = 0;
-  for (let i = 0; i < scan.ranges.length; i++) {
-    const r = scan.ranges[i];
-    if (r === null || !Number.isFinite(r) || r < scan.range_min || r > scan.range_max) continue;
-    if (r < range) {
-      range = r;
-      angle = scan.angle_min + i * scan.angle_increment;
-    }
-  }
-  if (!Number.isFinite(range)) return null;
-  const sector = ((Math.round(angle / (Math.PI / 4)) % 8) + 8) % 8;
-  return { range, direction: DIRECTIONS[sector] };
-}
-
 export default function Sensors() {
-  const { bridge } = useRos();
-  const scan = useTopic<LaserScan>("/scan", "sensor_msgs/msg/LaserScan", 250);
-  const imu = useTopic<Imu>("/imu", "sensor_msgs/msg/Imu", 200);
-  const odom = useTopic<Odometry>("/odom", "nav_msgs/msg/Odometry", 250);
-  const servos = useTopic<ServoStateList>("/controller_manager/servo_states", "servo_controller_msgs/msg/ServoStateList", 1000);
+  const session = useRobot();
+  const { bridge, profile } = session;
+  const scan = useTopic<LaserScan>(session, profile.scanTopic, "sensor_msgs/msg/LaserScan", 250);
+  const imu = useTopic<Imu>(session, "/imu", "sensor_msgs/msg/Imu", 200);
+  const odom = useTopic<Odometry>(session, "/odom", "nav_msgs/msg/Odometry", 250);
+  const servos = useTopic<ServoStateList>(session, profile.arm ? ARM.statesTopic : "", ARM.statesType, 1000);
 
   const attitude = imu ? rollPitchYaw(imu.orientation) : null;
   const position = odom?.pose.pose.position;
@@ -84,7 +63,7 @@ export default function Sensors() {
   return (
     <XStack flex={1} gap="5" p="6">
       <Panel w={540} p="5" gap="4" rounded="3xl">
-        <SectionHeader title="LiDAR" topic="/scan · LD19" />
+        <SectionHeader title="LiDAR" topic={profile.scanTopic} />
         <YStack flex={1} items="center" justify="center">
           <ScanPlot scan={scan} />
         </YStack>
@@ -99,7 +78,7 @@ export default function Sensors() {
       </Panel>
 
       <YStack flex={1} minW={0} gap="5">
-        <XStack h={200} gap="5">
+        <XStack h={profile.arm ? 200 : undefined} flex={profile.arm ? undefined : 1} gap="5">
           <Panel flex={1} p="5" gap="4" rounded="3xl">
             <SectionHeader title="IMU" topic="/imu" />
             <XStack flex={1} items="center" gap="5">
@@ -126,13 +105,14 @@ export default function Sensors() {
           </Panel>
         </XStack>
 
+        {profile.arm ? (
         <Panel flex={1} p="5" gap="3.5" rounded="3xl">
           <XStack items="baseline" justify="space-between">
             <Text fontSize="lg" fontWeight="600">
               Servos
             </Text>
             <XStack items="center" gap="2">
-              <View w={8} h={8} rounded="full" bg={servos?.servo_state.length === SERVO_COUNT ? "accent-background" : "stop-text"} theme="accent" />
+              <View w={8} h={8} rounded="full" bg={servos?.servo_state.length === SERVO_COUNT ? "accent-background" : "stop-400"} theme="accent" />
               <Text fontSize="sm" opacity={0.85}>
                 {servos ? `${servos.servo_state.length} of ${SERVO_COUNT} reporting · pulse 0–1000` : "Waiting for servo states"}
               </Text>
@@ -163,7 +143,7 @@ export default function Sensors() {
                     <Text fontSize="sm" opacity={0.68}>
                       {servo.name}
                     </Text>
-                    <Mono fontSize="base" color={value === undefined ? "stop-text" : "color"}>
+                    <Mono fontSize="base" color={value === undefined ? "stop-400" : "color"}>
                       {value ?? "—"}
                     </Mono>
                   </XStack>
@@ -172,6 +152,7 @@ export default function Sensors() {
             </XStack>
           </YStack>
         </Panel>
+        ) : null}
       </YStack>
     </XStack>
   );
@@ -204,7 +185,7 @@ function LegCard({ leg, servoById }: { leg: Leg; servoById: Map<number, { positi
               <Text fontSize="xs" opacity={0.68}>
                 {PARTS[i]}
               </Text>
-              <Mono fontSize="base" color={value === undefined ? "stop-text" : "color"}>
+              <Mono fontSize="base" color={value === undefined ? "stop-400" : "color"}>
                 {value ?? "—"}
               </Mono>
             </YStack>
@@ -259,17 +240,8 @@ function Reading({ label, value }: { label: string; value: string }) {
 function ScanPlot({ scan }: { scan: LaserScan | null }) {
   const { accent, ink, surface } = usePalette();
 
-  let points = "";
-  if (scan) {
-    scan.ranges.forEach((r, i) => {
-      if (r === null || !Number.isFinite(r) || r < scan.range_min || r > MAX_RANGE_M) return;
-      const a = scan.angle_min + i * scan.angle_increment;
-      // laser frame: x forward, y left; screen: forward is up
-      const sx = CENTER - r * Math.sin(a) * PX_PER_M;
-      const sy = CENTER - r * Math.cos(a) * PX_PER_M;
-      points += `M${sx.toFixed(1)} ${sy.toFixed(1)}h0.01`;
-    });
-  }
+  // screen: forward is up
+  const points = scanPath(scanPoints(scan, MAX_RANGE_M), CENTER, CENTER, PX_PER_M);
 
   return (
     <Svg width={PLOT} height={PLOT} viewBox={`0 0 ${PLOT} ${PLOT}`} accessibilityLabel="LiDAR scan around the robot, out to 4 meters">

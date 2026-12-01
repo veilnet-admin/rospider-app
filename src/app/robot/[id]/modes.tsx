@@ -1,78 +1,19 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Text, View, XStack, YStack } from "tamagui";
 
 import { PrimaryButton, SecondaryButton } from "@/components/Buttons";
-import { ModeIcon, TargetIcon } from "@/components/icons";
+import { ModeIcon, TargetIcon, isModeIconKind } from "@/components/icons";
 import { MjpegView } from "@/components/MjpegView";
 import { GLASS, GLASS_BORDER, OVERLAY_INK } from "@/components/Overlay";
 import { Mono, Muted, Panel, PanelTitle } from "@/components/Panel";
 import { ValueSlider } from "@/components/ValueSlider";
 import { usePalette } from "@/hooks/usePalette";
 import { useThrottled } from "@/hooks/useThrottled";
-import type { LidarBehavior, ModeId } from "@/ros/robot";
-import { useRos } from "@/ros/RosProvider";
+import type { LidarBehavior } from "@/ros/commands";
+import { useRobot, useSessionState } from "@/ros/FleetProvider";
+import type { ModeDef } from "@/ros/profiles";
 
-type Mode = {
-  id: ModeId;
-  name: string;
-  description: string;
-  uses: string;
-  kind: "color" | "lidar" | "plain" | "trajectory";
-  feed?: string;
-  hint?: string;
-};
-
-const MODES: Mode[] = [
-  {
-    id: "line",
-    name: "Line following",
-    description: "Follows a colored line on the floor. You pick the line’s color on the camera image.",
-    uses: "Camera",
-    kind: "color",
-    feed: "/line_following/image_result",
-    hint: "Tap the line to set its color",
-  },
-  {
-    id: "kick",
-    name: "Intelligent kick",
-    description: "Walks up to a colored ball and kicks it. You pick the ball’s color on the camera image.",
-    uses: "Camera",
-    kind: "color",
-    feed: "/intelligent_kick/image_result",
-    hint: "Tap the ball to set its color",
-  },
-  {
-    id: "lidar",
-    name: "LiDAR",
-    description: "Avoids obstacles, follows the nearest object or guards its spot, using the LD19.",
-    uses: "LiDAR",
-    kind: "lidar",
-  },
-  {
-    id: "balance",
-    name: "Self-balancing",
-    description: "Keeps the body level as the ground tilts. Tilt the surface under the robot to see it work.",
-    uses: "IMU",
-    kind: "plain",
-    hint: "Tilt the surface under the robot. The body stays level.",
-  },
-  {
-    id: "gesture",
-    name: "Hand gesture",
-    description: "Reacts to hand gestures shown to the depth camera.",
-    uses: "Depth camera",
-    kind: "plain",
-    hint: "Show a hand gesture to the depth camera.",
-  },
-  {
-    id: "trajectory",
-    name: "Hand trajectory",
-    description: "Draw a path with your hand in front of the camera, and the robot walks it.",
-    uses: "Camera",
-    kind: "trajectory",
-    feed: "/hand_trajectory/image_result",
-  },
-];
+const DEFAULT_TOLERANCE = 0.5;
 
 const LIDAR_BEHAVIORS: { value: LidarBehavior; label: string; caption: string }[] = [
   { value: 1, label: "Avoid", caption: "Walks and steers around obstacles" },
@@ -81,29 +22,41 @@ const LIDAR_BEHAVIORS: { value: LidarBehavior; label: string; caption: string }[
 ];
 
 export default function Modes() {
-  const { robot, activeMode, enterMode, exitMode, videoUrl, stopped } = useRos();
-  const [running, setRunning] = useState(false);
-  const [busy, setBusy] = useState<ModeId | null>(null);
+  const session = useRobot();
+  const { robot, profile } = session;
+  const { activeMode, stopped, status, linkOk } = useSessionState(session);
+  // what this screen started, keyed to the mode it belongs to, so a mode that ends takes it along
+  const [runningFor, setRunningFor] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [behavior, setBehavior] = useState<LidarBehavior>(1);
-  const [tolerance, setTolerance] = useState(0.5);
-  const [targetRgb, setTargetRgb] = useState<string | null>(null);
+  const [tolerance, setTolerance] = useState(DEFAULT_TOLERANCE);
+  const [target, setTarget] = useState<{ mode: string; rgb: string } | null>(null);
 
-  const mode = MODES.find((m) => m.id === activeMode) ?? null;
+  const modes = profile.modes;
+  const mode = activeMode;
+  const running = mode !== null && runningFor === mode.id;
+  const targetRgb = mode && target?.mode === mode.id ? target.rgb : null;
+  const setRunning = (on: boolean) => setRunningFor(on && mode ? mode.id : null);
+  const columns = Math.ceil(modes.length / 2);
 
-  useEffect(() => {
-    if (!activeMode) setRunning(false);
-    setTargetRgb(null);
-  }, [activeMode]);
-
-  const start = async (next: Mode) => {
+  const start = async (next: ModeDef) => {
     setBusy(next.id);
     setError(null);
+    // each mode starts from the robot's own colour tolerance
+    setTolerance(DEFAULT_TOLERANCE);
     try {
-      await enterMode(next.id);
-      if (next.kind === "lidar") await robot.setLidarBehavior(behavior);
-      else if (next.kind !== "trajectory") await robot.setModeRunning(next.id, true);
-      setRunning(next.kind !== "trajectory");
+      await session.enterMode(next);
+      if (next.kind === "lidar") await robot.setLidarBehavior(next, behavior);
+      else if (next.kind !== "trajectory") await robot.setModeRunning(next, true);
+      setRunningFor(next.kind !== "trajectory" ? next.id : null);
+      // the slider shows the default: make the robot's node agree, best-effort. It goes
+      // through the slider's own throttle, which delivers its latest value last, so a value
+      // still queued from before cannot land after it
+      if (next.kind === "color") {
+        setTolerance(DEFAULT_TOLERANCE);
+        sendTolerance(next, DEFAULT_TOLERANCE);
+      }
     } catch (e) {
       setError(`${next.name} did not start: ${e instanceof Error ? e.message : "unknown error"}`);
     } finally {
@@ -115,8 +68,8 @@ export default function Modes() {
     if (!mode) return;
     const next = !running;
     try {
-      if (mode.kind === "lidar") await robot.setLidarBehavior(next ? behavior : 0);
-      else await robot.setModeRunning(mode.id, next);
+      if (mode.kind === "lidar") await robot.setLidarBehavior(mode, next ? behavior : 0);
+      else await robot.setModeRunning(mode, next);
       setRunning(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Request failed");
@@ -125,22 +78,22 @@ export default function Modes() {
 
   const pickBehavior = async (value: LidarBehavior) => {
     setBehavior(value);
-    if (running) await robot.setLidarBehavior(value).catch(() => {});
+    if (running && mode) await robot.setLidarBehavior(mode, value).catch(() => {});
   };
 
-  const sendTolerance = useThrottled((id: "line" | "kick", value: number) => {
-    robot.setColorThreshold(id, value).catch(() => {});
+  const sendTolerance = useThrottled((target: ModeDef, value: number) => {
+    robot.setColorThreshold(target, value).catch(() => {});
   }, 200);
 
   const pickColor = (x: number, y: number) => {
     if (!mode || mode.kind !== "color") return;
-    const id = mode.id as "line" | "kick";
+    const picked = mode;
     robot
-      .setTargetPoint(id, x, y)
+      .setTargetPoint(picked, x, y)
       .then(() => new Promise((resolve) => setTimeout(resolve, 1200)))
-      .then(() => robot.getTargetColor(id))
+      .then(() => robot.getTargetColor(picked))
       .then((res) => {
-        if (res.success) setTargetRgb(`rgb(${res.message})`);
+        if (res.success) setTarget({ mode: picked.id, rgb: `rgb(${res.message})` });
       })
       .catch(() => {});
   };
@@ -156,15 +109,15 @@ export default function Modes() {
             One runs at a time. Drive controls lock while it runs, and STOP ends it.
           </Muted>
           {error ? (
-            <Text fontSize="sm" color="stop-text">
+            <Text fontSize="sm" color="stop-400">
               {error}
             </Text>
           ) : null}
         </XStack>
         {[0, 1].map((row) => (
           <XStack key={row} flex={1} gap="4">
-            {MODES.slice(row * 3, row * 3 + 3).map((m) => (
-              <ModeCard key={m.id} mode={m} busy={busy === m.id} disabled={stopped || busy !== null} onStart={() => start(m)} />
+            {modes.slice(row * columns, row * columns + columns).map((m) => (
+              <ModeCard key={m.id} mode={m} busy={busy === m.id} disabled={stopped || busy !== null || status !== "connected" || !linkOk} onStart={() => start(m)} />
             ))}
           </XStack>
         ))}
@@ -172,6 +125,8 @@ export default function Modes() {
     );
   }
 
+  // connected: the app keeps beating; with a failing link the robot may not hear the beats
+  const beating = status === "connected";
   const statusLabel = running ? "Running" : mode.kind === "trajectory" ? "Ready" : "Paused";
 
   return (
@@ -184,20 +139,20 @@ export default function Modes() {
         <StatusPill label={statusLabel} active={running || mode.kind === "trajectory"} />
         <View flex={1} />
         {error ? (
-          <Text maxW={360} fontSize="sm" color="stop-text" numberOfLines={2}>
+          <Text maxW={360} fontSize="sm" color="stop-400" numberOfLines={2}>
             {error}
           </Text>
         ) : null}
         {mode.kind !== "trajectory" ? <SecondaryButton size="md" label={running ? "Pause" : "Resume"} onPress={togglePause} /> : null}
-        <SecondaryButton size="md" label="Exit mode" onPress={() => exitMode()} />
+        <SecondaryButton size="md" label="Exit mode" onPress={() => session.exitMode()} />
       </XStack>
 
       <XStack flex={1} minH={0} gap="5">
         <YStack flex={1} minW={0} rounded="2xl" overflow="hidden" borderWidth={1} borderColor="border-color" bg="video" items="center" justify="center">
           {mode.feed ? (
-            <MjpegView url={videoUrl(mode.feed)} onTap={mode.kind === "color" ? pickColor : undefined} />
+            <MjpegView url={session.videoUrl(mode.feed)} onTap={mode.kind === "color" ? pickColor : undefined} reloadKey={status} />
           ) : (
-            <Text theme="dark" maxW={360} p="6" fontSize="lg" lineHeight={27} text="center" color="color" opacity={0.85}>
+            <Text theme="dark" maxW={360} p="6" fontSize="lg" lineHeight={1.5} text="center" color="color" opacity={0.85}>
               {mode.kind === "lidar" ? "The robot is using its LiDAR. Watch the scan on the Sensors tab." : mode.hint}
             </Text>
           )}
@@ -208,9 +163,9 @@ export default function Modes() {
               </Mono>
             </View>
           ) : null}
-          {mode.kind === "color" ? (
+          {mode.feed && mode.hint ? (
             <XStack theme="dark" position="absolute" l={14} b={14} h={40} px="3.5" gap="2.5" items="center" rounded="lg" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER} pointerEvents="none">
-              <TargetIcon color={OVERLAY_INK} />
+              {mode.kind === "color" ? <TargetIcon color={OVERLAY_INK} /> : null}
               <Text fontSize="sm" color="color">
                 {mode.hint}
               </Text>
@@ -252,9 +207,11 @@ export default function Modes() {
                   step={0.05}
                   display={tolerance.toFixed(2)}
                   rangeLabels={["0.00", "1.00"]}
+                  // locked while a mode starts, so the default it ends on is what the robot runs
+                  disabled={busy !== null}
                   onChange={(v) => {
                     setTolerance(v);
-                    sendTolerance(mode.id as "line" | "kick", v);
+                    sendTolerance(mode, v);
                   }}
                 />
               </Panel>
@@ -305,12 +262,18 @@ export default function Modes() {
 
           <YStack gap="1.5" px="5" py="4" rounded="2xl" bg="color-1" borderWidth={1} borderColor="border-color">
             <XStack items="center" gap="2.5">
-              <View theme="accent" w={8} h={8} rounded="full" bg="accent-background" />
+              <View w={8} h={8} rounded="full" bg={beating && linkOk ? "accent-background" : "warn-500"} />
               <Text fontSize="sm" fontWeight="600">
-                Heartbeat active
+                {!beating ? "Heartbeat paused" : linkOk ? "Heartbeat active" : "Link unsteady"}
               </Text>
             </XStack>
-            <Muted>The app checks in every 2 s. If the tablet drops off the network, the mode exits on its own within 5 s.</Muted>
+            <Muted>
+              {!beating
+                ? "The link to the robot is down. Unless it comes back, the mode exits on its own within 5 s."
+                : linkOk
+                  ? "The app checks in every 2 s. If the tablet drops off the network, the mode exits on its own within 5 s."
+                  : "The robot may not be hearing the app's check-ins. If it misses them for 5 s, the mode exits on its own."}
+            </Muted>
           </YStack>
         </YStack>
       </XStack>
@@ -318,28 +281,27 @@ export default function Modes() {
   );
 }
 
-function IconTile({ kind }: { kind: ModeId }) {
+function IconTile({ kind }: { kind: string }) {
   const { accent } = usePalette();
   return (
     <View w={48} h={48} rounded="lg" items="center" justify="center" bg="color-1" borderWidth={1} borderColor="border-color">
-      <ModeIcon kind={kind} color={accent} />
+      <ModeIcon kind={isModeIconKind(kind) ? kind : "line"} color={accent} />
     </View>
   );
 }
 
 function StatusPill({ label, active }: { label: string; active: boolean }) {
-  const { accent } = usePalette();
   return (
-    <XStack h={32} items="center" gap="2" px="3.5" rounded="full" borderWidth={1} borderColor={active ? accent : "stop-text"} role="status">
-      <View w={8} h={8} rounded="full" bg={active ? accent : "stop-text"} />
-      <Text fontSize="sm" fontWeight="600" color={active ? accent : "stop-text"}>
+    <XStack h={32} items="center" gap="2" px="3.5" rounded="full" borderWidth={1} borderColor={active ? "accent-background" : "stop-400"} role="status">
+      <View w={8} h={8} rounded="full" bg={active ? "accent-background" : "stop-400"} />
+      <Text fontSize="sm" fontWeight="600" color={active ? "accent-background" : "stop-400"}>
         {label}
       </Text>
     </XStack>
   );
 }
 
-function ModeCard({ mode, busy, disabled, onStart }: { mode: Mode; busy: boolean; disabled: boolean; onStart: () => void }) {
+function ModeCard({ mode, busy, disabled, onStart }: { mode: ModeDef; busy: boolean; disabled: boolean; onStart: () => void }) {
   return (
     <Panel flex={1} p="5" gap="3.5" rounded="3xl">
       <XStack items="center" justify="space-between">
