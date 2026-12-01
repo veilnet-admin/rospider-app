@@ -37,7 +37,9 @@ export function useArmControl(session: RobotSession, active: boolean, speed: Arm
     }, ARM_TICK_MS)
     return () => {
       clearInterval(timer)
+      // a button unmounted while held never reports its release
       input.current = { ...IDLE }
+      wrist.current = { up: false, down: false, last: 0 }
       driver.deactivate()
     }
   }, [active, driver])
@@ -66,6 +68,7 @@ export function useArmControl(session: RobotSession, active: boolean, speed: Arm
     },
     rest() {
       input.current = { ...IDLE }
+      wrist.current = { up: false, down: false, last: 0 }
       driver.rest()
     },
   }

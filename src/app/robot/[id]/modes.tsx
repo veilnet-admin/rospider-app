@@ -49,9 +49,13 @@ export default function Modes() {
       await session.enterMode(next);
       if (next.kind === "lidar") await robot.setLidarBehavior(next, behavior);
       else if (next.kind !== "trajectory") await robot.setModeRunning(next, true);
-      // the slider shows the default: make the robot's node agree
-      if (next.kind === "color") await robot.setColorThreshold(next, DEFAULT_TOLERANCE);
       setRunningFor(next.kind !== "trajectory" ? next.id : null);
+      // the slider shows the default: make the robot's node agree, best-effort, and drop a
+      // value the slider may have sent while the mode started
+      if (next.kind === "color") {
+        setTolerance(DEFAULT_TOLERANCE);
+        robot.setColorThreshold(next, DEFAULT_TOLERANCE).catch(() => {});
+      }
     } catch (e) {
       setError(`${next.name} did not start: ${e instanceof Error ? e.message : "unknown error"}`);
     } finally {

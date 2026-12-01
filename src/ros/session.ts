@@ -77,8 +77,11 @@ export class RobotSession {
   private misses = 0
   // bumped whenever the probe restarts, so an answer to an older probe is ignored
   private probeGeneration = 0
-  // when the robot last answered a heartbeat, ms since the epoch
+  // when the last answered heartbeat was sent, ms since the epoch: the robot heard it no
+  // earlier, so a mode is never thought alive longer than it is
   private lastBeatAt = 0
+  // a stand-down the robot could not hear: its full stop is sent when the link is back
+  private pendingStop = false
   // modes stood down while the robot could not hear it: told to exit when the link is back
   private pendingExits: ModeDef[] = []
   private disposed = false
@@ -165,12 +168,13 @@ export class RobotSession {
     if (current && current.id !== mode.id) await this.exitMode()
     if (cutOff()) throw new Error('Stopped before the mode started')
     this.robot.stopMotion()
+    const sentAt = Date.now()
     await this.robot.enterMode(mode)
     if (cutOff()) {
       this.robot.exitMode(mode).catch(() => {})
       throw new Error('Stopped while the mode was starting')
     }
-    this.lastBeatAt = Date.now()
+    this.lastBeatAt = sentAt
     this.setMode(mode)
   }
 
@@ -184,7 +188,10 @@ export class RobotSession {
   private standDown() {
     const mode = this.state.activeMode
     this.robot.stopAll()
-    if (mode && this.state.status !== 'connected') this.pendingExits.push(mode)
+    if (this.state.status !== 'connected') {
+      this.pendingStop = true
+      if (mode) this.pendingExits.push(mode)
+    }
     void this.exitMode()
     this.set({ cutoffs: this.state.cutoffs + 1 })
   }
@@ -211,8 +218,9 @@ export class RobotSession {
     if (this.state.activeMode && Date.now() - this.lastBeatAt >= MODE_TIMEOUT_MS) void this.exitMode()
     // the robot may still be moving on a command from before the link went down, and a
     // STOP pressed meanwhile never reached it
-    if (this.state.stopped) this.robot.stopAll()
+    if (this.state.stopped || this.pendingStop) this.robot.stopAll()
     else if (!this.state.activeMode) this.robot.stopMotion()
+    this.pendingStop = false
 
     this.set({ status })
     this.startProbe()
@@ -265,10 +273,11 @@ export class RobotSession {
     const mode = this.state.activeMode
     if (!mode || this.disposed) return
     const beat = () => {
+      const sentAt = Date.now()
       this.robot
         .heartbeat(mode)
         .then(() => {
-          this.lastBeatAt = Date.now()
+          this.lastBeatAt = Math.max(this.lastBeatAt, sentAt)
         })
         .catch(() => {})
     }

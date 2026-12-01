@@ -335,6 +335,39 @@ describe('RobotSession', () => {
   })
 })
 
+describe('RobotSession, catching up after an outage', () => {
+  it('sends the action-group stop of a background spell spent offline once the link is back', () => {
+    const { bridge, session } = make(spider)
+    session.start()
+    bridge.setStatus('disconnected')
+    session.pause()
+    bridge.published = []
+    bridge.setStatus('connected')
+    expect(bridge.published.map((p) => p.topic)).toContain('/controller/run_actionset')
+  })
+
+  it('times a mode from when its last answered heartbeat was sent, the safe side on a slow link', async () => {
+    const { bridge, session } = make(rover)
+    // every answer takes 2 s to come back
+    bridge.answer = () => new Promise((resolve) => setTimeout(() => resolve({}), 2000))
+    session.start()
+    bridge.setStatus('connected')
+    const entering = session.enterMode(lidarOf(rover))
+    jest.advanceTimersByTime(2000)
+    await entering
+    // the beat sent on entry (t=2 s) is answered at t=4 s; nothing answers after that
+    bridge.answer = () => new Promise(() => {})
+    jest.advanceTimersByTime(2000)
+    await flush()
+    bridge.setStatus('disconnected')
+    jest.advanceTimersByTime(3200)
+    bridge.answer = () => Promise.resolve({})
+    bridge.setStatus('connected')
+    // 3.2 s since that beat was answered, but 5.2 s since it was sent: the robot has left the mode
+    expect(session.getState().activeMode).toBeNull()
+  })
+})
+
 describe('controlsBlocked', () => {
   it('blocks the controls while stopped, in a mode, on a failing link, or offline', () => {
     const ok = { ...INITIAL_STATE, status: 'connected' as const }
