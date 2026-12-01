@@ -5,11 +5,13 @@ import { ScrollView, Text, View, XStack, YStack } from "tamagui";
 import { InfoIcon, PlayIcon, SquareStopIcon } from "@/components/icons";
 import { Muted, PanelTitle } from "@/components/Panel";
 import { usePalette } from "@/hooks/usePalette";
-import { useRos, useTopic } from "@/ros/RosProvider";
+import { useRobot, useSessionState } from "@/ros/FleetProvider";
 
 type Action = { id: string; name: string };
 
 const COLUMNS = 4;
+
+const now = () => Date.now();
 
 // action groups stored on the robot; dances are special-cased by move_controller
 const GROUPS: { title: string; note?: string; actions: Action[] }[] = [
@@ -58,29 +60,33 @@ function rows<T>(items: T[], size: number): (T | null)[][] {
 }
 
 export default function Actions() {
-  const { robot, stopped } = useRos();
-  const [running, setRunning] = useState<Action | null>(null);
+  const session = useRobot();
+  const { robot } = session;
+  const { stopped, stops } = useSessionState(session);
+  // the action started, and the STOP count when it was: a later STOP ends it
+  const [started, setStarted] = useState<{ action: Action; stops: number } | null>(null);
   const startedAt = useRef(0);
-  const complete = useTopic<{ data: boolean }>("/action_complete", "std_msgs/msg/Bool");
 
-  useEffect(() => {
-    // ignore a completion that belongs to the previous action
-    if (complete?.data && running && Date.now() - startedAt.current > 500) setRunning(null);
-  }, [complete, running]);
+  // the robot reports when an action group finishes; ignore a report that belongs to the previous one
+  useEffect(
+    () =>
+      session.bridge.subscribe("/action_complete", "std_msgs/msg/Bool", (msg: { data: boolean }) => {
+        if (msg.data && now() - startedAt.current > 500) setStarted(null);
+      }),
+    [session]
+  );
 
-  useEffect(() => {
-    if (stopped) setRunning(null);
-  }, [stopped]);
+  const running = started && started.stops === stops ? started.action : null;
 
   const run = (action: Action) => {
-    startedAt.current = Date.now();
-    setRunning(action);
+    startedAt.current = now();
+    setStarted({ action, stops });
     robot.runAction(action.id);
   };
 
   const stop = () => {
     robot.runAction("stop");
-    setRunning(null);
+    setStarted(null);
   };
 
   return (
@@ -120,7 +126,7 @@ export default function Actions() {
 }
 
 function ActionTile({ action, active, disabled, onPress }: { action: Action; active: boolean; disabled: boolean; onPress: () => void }) {
-  const { accent, ink } = usePalette();
+  const { ink } = usePalette();
   return (
     <XStack
       theme="level2"
@@ -182,7 +188,7 @@ function StatusBar({ running, onStop }: { running: Action | null; onStop: () => 
 
   return (
     <XStack theme="level2" h={88} items="center" gap="5" pl="6" pr="4" rounded="2xl" bg="background" borderWidth={1} borderColor="accent-background" role="status">
-      <ActivityIndicator size="large" color="accent-background" />
+      <ActivityIndicator size="large" color={accent} />
       <YStack w={220} gap="1">
         <PanelTitle>Now running</PanelTitle>
         <Text fontSize="xl" fontWeight="600" numberOfLines={1}>

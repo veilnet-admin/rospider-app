@@ -9,8 +9,8 @@ type Props = {
   width: number
   height: number
   knob: number
-  // 'x' locks the knob to a horizontal track
-  axis: 'both' | 'x'
+  // 'x' locks the knob to a horizontal track, 'y' to a vertical one
+  axis: 'both' | 'x' | 'y'
   // 'square' clamps each axis on its own, for a rectangular pad
   shape?: 'round' | 'square'
   label: string
@@ -25,11 +25,11 @@ export function Joystick({ width, height, knob, axis, shape = 'round', label, di
   const { ink } = usePalette()
   const tx = useSharedValue(0)
   const ty = useSharedValue(0)
-  const reach = (width - knob) / 2
+  const reach = axis === 'y' ? 0 : (width - knob) / 2
   const reachY = axis === 'x' ? 0 : (height - knob) / 2
 
   const move = (px: number, py: number) => {
-    let dx = px - width / 2
+    let dx = axis === 'y' ? 0 : px - width / 2
     let dy = axis === 'x' ? 0 : py - height / 2
     if (axis === 'both' && shape === 'square') {
       dx = Math.max(-reach, Math.min(reach, dx))
@@ -42,10 +42,11 @@ export function Joystick({ width, height, knob, axis, shape = 'round', label, di
       }
     } else {
       dx = Math.max(-reach, Math.min(reach, dx))
+      dy = Math.max(-reachY, Math.min(reachY, dy))
     }
     tx.set(dx)
     ty.set(dy)
-    onMove(dx / reach, reachY ? -dy / reachY : 0)
+    onMove(reach ? dx / reach : 0, reachY ? -dy / reachY : 0)
   }
 
   const release = () => {
@@ -104,6 +105,8 @@ export function Joystick({ width, height, knob, axis, shape = 'round', label, di
             <View position="absolute" h={1} w={width - 24} bg="border-color" />
             <View position="absolute" w={reach * 1.3} h={reach * 1.3} rounded="full" borderWidth={1} borderColor="border-color" />
           </>
+        ) : axis === 'y' ? (
+          <View position="absolute" h={1} w={width - 20} bg="border-color" />
         ) : (
           <View position="absolute" w={1} h={height - 20} bg="border-color" />
         )}

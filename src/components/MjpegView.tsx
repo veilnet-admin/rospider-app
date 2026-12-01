@@ -4,10 +4,14 @@ import { Button, Text, View, YStack } from 'tamagui'
 
 type Props = {
   url: string
+  // a depth stream laid over the picture, stretched to its frame and colored
+  overlayUrl?: string
   // normalized image coordinates of a tap, 0..1
   onTap?: (x: number, y: number) => void
-  // 'depth' recolors a mono16 depth stream (see DEPTH_FILTER)
+  // 'depth' recolors the main stream itself as depth
   colorize?: 'depth'
+  // a small tile: no retry button, just a quiet notice
+  compact?: boolean
 }
 
 // web_video_server squeezes mono16 depth (mm) into 8 bits by about /256, so a
@@ -28,14 +32,24 @@ const DEPTH_FILTER = `<svg width="0" height="0" style="position:absolute"><filte
 <feFuncB type="discrete" tableValues="0 0.012 0.02 0.043 0.059 0.133 0.204 0.22 0.227 0.329 0.576 0.769 0.925 0.973 0.851 0.569"/>
 </feComponentTransfer></filter></svg>`
 
+// how much of the picture shows through the depth overlay
+const OVERLAY_OPACITY = 0.5
+
 // web_video_server streams multipart MJPEG, which an <img> in a WebView renders natively
-export function MjpegView({ url, onTap, colorize }: Props) {
+export function MjpegView({ url, overlayUrl, onTap, colorize, compact }: Props) {
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
+  const filtered = colorize === 'depth' || overlayUrl
+  // the overlay is stretched to the picture's frame: the two cameras sit a little
+  // apart, so near the edges the colors can be a few centimetres off
   const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body{margin:0;height:100%;background:#050608;overflow:hidden}body{display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;object-fit:contain}</style>
-</head><body>${colorize === 'depth' ? DEPTH_FILTER : ''}<img id="v" src="${url}"${colorize === 'depth' ? ' style="filter:url(#depth)"' : ''}>
+<style>html,body{margin:0;height:100%;background:#050608;overflow:hidden}body{display:flex;align-items:center;justify-content:center}
+#w{position:relative;line-height:0}#v{max-width:100vw;max-height:100vh;object-fit:contain}
+#d{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:fill;opacity:${OVERLAY_OPACITY};filter:url(#depth);pointer-events:none}</style>
+</head><body>${filtered ? DEPTH_FILTER : ''}<div id="w"><img id="v" src="${url}"${colorize === 'depth' ? ' style="filter:url(#depth)"' : ''}>${
+    overlayUrl ? `<img id="d" src="${overlayUrl}">` : ''
+  }</div>
 <script>
 var v=document.getElementById('v');
 v.addEventListener('click',function(e){var r=v.getBoundingClientRect();window.ReactNativeWebView.postMessage(JSON.stringify({x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height}))});
@@ -56,18 +70,20 @@ v.onerror=function(){window.ReactNativeWebView.postMessage(JSON.stringify({error
   if (failed) {
     return (
       <YStack flex={1} items="center" justify="center" gap="3" bg="video">
-        <Text fontSize="base" color="white" opacity={0.75}>
+        <Text fontSize={compact ? 'sm' : 'base'} color="white" opacity={0.75}>
           No video from the robot
         </Text>
-        <Button
-          size="sm"
-          onPress={() => {
-            setFailed(false)
-            setAttempt((n) => n + 1)
-          }}
-        >
-          Retry
-        </Button>
+        {compact ? null : (
+          <Button
+            size="sm"
+            onPress={() => {
+              setFailed(false)
+              setAttempt((n) => n + 1)
+            }}
+          >
+            Retry
+          </Button>
+        )}
       </YStack>
     )
   }
@@ -75,7 +91,7 @@ v.onerror=function(){window.ReactNativeWebView.postMessage(JSON.stringify({error
   return (
     <View flex={1} bg="video">
       <WebView
-        key={`${url}#${attempt}`}
+        key={`${url}#${overlayUrl ?? ''}#${attempt}`}
         source={{ html }}
         originWhitelist={['*']}
         mixedContentMode="always"

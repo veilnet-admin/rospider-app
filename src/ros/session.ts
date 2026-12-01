@@ -26,9 +26,13 @@ export type SessionState = {
   // false from a missed probe until the next answered one
   linkOk: boolean
   batteryMv: number | null
+  // when the robot last answered a probe, ms since the epoch
+  lastSeenAt: number | null
   activeMode: ModeDef | null
   // STOP was pressed; controls stay locked until resume
   stopped: boolean
+  // how many times STOP has been pressed, so a screen can tell its work was cut off
+  stops: number
 }
 
 // app modes exit on their own when they miss heartbeats for 5 s
@@ -44,7 +48,7 @@ export class RobotSession {
   readonly robot: Robot
   readonly profile: Profile
   entry: RobotEntry
-  private state: SessionState = { status: 'idle', rtt: null, linkOk: true, batteryMv: null, activeMode: null, stopped: false }
+  private state: SessionState = { status: 'idle', rtt: null, linkOk: true, batteryMv: null, lastSeenAt: null, activeMode: null, stopped: false, stops: 0 }
   private listeners = new Set<() => void>()
   private teardown: (() => void)[] = []
   private probeTimer: ReturnType<typeof setInterval> | null = null
@@ -109,7 +113,7 @@ export class RobotSession {
     const mode = this.state.activeMode
     if (mode) this.robot.exitMode(mode).catch(() => {})
     this.setMode(null)
-    this.set({ stopped: true })
+    this.set({ stopped: true, stops: this.state.stops + 1 })
   }
 
   resume() {
@@ -173,7 +177,8 @@ export class RobotSession {
       .then(() => {
         if (this.disposed) return
         this.misses = 0
-        this.set({ rtt: Date.now() - started, linkOk: true })
+        const now = Date.now()
+        this.set({ rtt: now - started, linkOk: true, lastSeenAt: now })
       })
       .catch(() => {
         if (this.disposed) return

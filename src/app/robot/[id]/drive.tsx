@@ -1,0 +1,254 @@
+import { useEffect, useRef, useState } from "react";
+import { Text, View, XStack, YStack } from "tamagui";
+
+import { DepthSwitch } from "@/components/drive/DepthSwitch";
+import { LidarMini } from "@/components/drive/LidarMini";
+import { OtherCamera } from "@/components/drive/OtherCamera";
+import { Joystick } from "@/components/Joystick";
+import { MjpegView } from "@/components/MjpegView";
+import { ChipGroup, Glass, GLASS, GLASS_BORDER, GLASS_LIGHT } from "@/components/Overlay";
+import { PanelTitle } from "@/components/Panel";
+import type { Gait, Stance } from "@/ros/commands";
+import { useRobot, useSessionState } from "@/ros/FleetProvider";
+import { DriveShaper, type Command } from "@/motion/shaping";
+
+type Speed = "slow" | "normal" | "fast";
+type Feed = "rgb" | "ir";
+
+const SPEED_SCALE: Record<Speed, number> = { slow: 0.25, normal: 0.5, fast: 1 };
+const ZERO: Command = { vx: 0, vy: 0, wz: 0 };
+
+// the control loop: about 15 times a second
+const TICK_MS = 66;
+// a walker's gait restarts on each new command: at most five a second
+const WALK_MIN_INTERVAL_MS = 200;
+// a rover's ramp: m/s² and rad/s²
+const ROVER_ACCEL = { linear: 0.5, angular: 1.5 };
+
+const EDGE = 16;
+const MOVE_CARD_W = 228;
+const TURN_CARD_W = 268;
+const LIDAR_W = 228;
+
+export default function Drive() {
+  const session = useRobot();
+  const { robot, profile } = session;
+  const state = useSessionState(session);
+  const [feed, setFeed] = useState<Feed>("rgb");
+  const [depth, setDepth] = useState(false);
+  const [speed, setSpeed] = useState<Speed>("normal");
+  const [gait, setGait] = useState<Gait>("tripod");
+  const [stance, setStance] = useState<Stance>("middle");
+  const [command, setCommand] = useState<Command>(ZERO);
+
+  const stick = useRef({ x: 0, y: 0, turn: 0 });
+  // a mode is driving, STOP was pressed, or the link is failing: the sticks do nothing
+  const locked = state.stopped || state.activeMode !== null || !state.linkOk || state.status !== "connected";
+  const live = useRef({ locked, scale: SPEED_SCALE[speed] });
+  useEffect(() => {
+    live.current = { locked, scale: SPEED_SCALE[speed] };
+  }, [locked, speed]);
+
+  // the drive loop: shapes the sticks into commands and sends them
+  useEffect(() => {
+    const shaper =
+      profile.driveStyle === "stream"
+        ? new DriveShaper({ limits: profile.limits, style: "stream", accel: ROVER_ACCEL })
+        : new DriveShaper({ limits: profile.limits, style: "changes", minIntervalMs: WALK_MIN_INTERVAL_MS });
+    let last = Date.now();
+    let wasLocked = false;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const dt = now - last;
+      last = now;
+      if (live.current.locked) {
+        if (!wasLocked) {
+          shaper.reset();
+          setCommand(ZERO);
+        }
+        wasLocked = true;
+        return;
+      }
+      wasLocked = false;
+      const out = shaper.tick(stick.current, live.current.scale, dt);
+      if (!out) return;
+      if (out.kind === "stop") robot.stopMotion();
+      else robot.drive(out.cmd.vx, out.cmd.vy, out.cmd.wz);
+      setCommand(shaper.current);
+    }, TICK_MS);
+    // leaving the screen must never leave the robot moving
+    return () => {
+      clearInterval(timer);
+      session.halt();
+    };
+  }, [session, robot, profile]);
+
+  const changeGait = (next: Gait) => {
+    setGait(next);
+    robot.setGaitAndStance(next, stance);
+  };
+  const changeStance = (next: Stance) => {
+    setStance(next);
+    robot.setGaitAndStance(gait, next);
+  };
+
+  const rgb = feed === "rgb";
+
+  return (
+    <View flex={1} bg="video" overflow="hidden">
+      <MjpegView url={session.videoUrl(rgb ? profile.feeds.rgb : profile.feeds.ir)} overlayUrl={rgb && depth ? session.videoUrl(profile.feeds.depth) : undefined} />
+
+      <YStack position="absolute" t={EDGE} l={EDGE} r={EDGE * 2 + LIDAR_W} gap="2.5" items="flex-start" pointerEvents="box-none">
+        <XStack flexWrap="wrap" gap="2.5" pointerEvents="box-none">
+          <ChipGroup
+            label="Feed"
+            value={feed}
+            onChange={setFeed}
+            options={[
+              { value: "rgb", label: "RGB" },
+              { value: "ir", label: "IR" },
+            ]}
+          />
+          <ChipGroup
+            label="Speed"
+            value={speed}
+            onChange={setSpeed}
+            options={[
+              { value: "slow", label: "Slow" },
+              { value: "normal", label: "Normal" },
+              { value: "fast", label: "Fast" },
+            ]}
+          />
+          {profile.gait ? (
+            <>
+              <ChipGroup
+                label="Gait"
+                value={gait}
+                onChange={changeGait}
+                disabled={locked}
+                options={[
+                  { value: "tripod", label: "Tripod" },
+                  { value: "ripple", label: "Ripple" },
+                ]}
+              />
+              <ChipGroup
+                label="Height"
+                value={stance}
+                onChange={changeStance}
+                disabled={locked}
+                options={[
+                  { value: "low", label: "Low" },
+                  { value: "middle", label: "Mid" },
+                  { value: "high", label: "High" },
+                ]}
+              />
+            </>
+          ) : null}
+          <DepthSwitch on={depth} onChange={setDepth} disabled={!rgb} />
+        </XStack>
+        <OtherCamera current={session} />
+      </YStack>
+
+      <View position="absolute" t={EDGE} r={EDGE}>
+        <LidarMini session={session} />
+      </View>
+
+      <Glass position="absolute" l={EDGE} b={EDGE} w={MOVE_CARD_W} px="4" pt="3" pb="4" gap="2" items="center" rounded="2xl" bg={GLASS_LIGHT}>
+        <XStack self="stretch" items="baseline" justify="space-between">
+          <PanelTitle>Move</PanelTitle>
+          {profile.driveStyle === "stream" ? (
+            <Text fontSize="xs" opacity={0.7}>
+              sideways strafes
+            </Text>
+          ) : null}
+        </XStack>
+        <Joystick
+          overlay
+          width={188}
+          height={188}
+          knob={64}
+          axis="both"
+          label="Move joystick"
+          disabled={locked}
+          onMove={(x, y) => {
+            stick.current.x = x;
+            stick.current.y = y;
+          }}
+        />
+      </Glass>
+
+      <XStack position="absolute" b={EDGE} l={EDGE * 2 + MOVE_CARD_W} r={EDGE * 2 + TURN_CARD_W} justify="center" items="center" gap="2" pointerEvents="box-none">
+        <StatusStrip command={command} />
+      </XStack>
+
+      <Glass position="absolute" r={EDGE} b={EDGE} w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
+        <PanelTitle>Turn</PanelTitle>
+        <Joystick
+          overlay
+          width={TURN_CARD_W - 32}
+          height={88}
+          knob={64}
+          axis="x"
+          label="Turn control"
+          disabled={locked}
+          onMove={(x) => {
+            stick.current.turn = x;
+          }}
+        />
+      </Glass>
+    </View>
+  );
+}
+
+// what the robot is doing: a mode driving it, a failing link, or the speeds it was sent
+function StatusStrip({ command }: { command: Command }) {
+  const session = useRobot();
+  const { activeMode, linkOk, status } = useSessionState(session);
+
+  if (activeMode) {
+    return (
+      <XStack theme="dark" items="center" gap="3" h={52} pl="4" pr="1.5" rounded="xl" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
+        <Text fontSize="sm" color="color">
+          {activeMode.name} is driving
+        </Text>
+        <View h={40} px="3" justify="center" rounded="lg" bg="color-3" role="button" onPress={() => session.exitMode()}>
+          <Text fontSize="sm" fontWeight="600" color="color">
+            Exit mode
+          </Text>
+        </View>
+      </XStack>
+    );
+  }
+
+  if (status !== "connected" || !linkOk) {
+    return (
+      <XStack theme="dark" items="center" gap="2.5" h={44} px="4" rounded="xl" bg={GLASS} borderWidth={1} borderColor="warn-600" role="alert">
+        <View w={8} h={8} rounded="full" bg="warn-400" />
+        <Text fontSize="sm" color="color">
+          {status === "connected" ? "Link unstable: the robot was told to stop" : "Reconnecting…"}
+        </Text>
+      </XStack>
+    );
+  }
+
+  return (
+    <XStack theme="dark" items="center" gap="3.5" h={40} px="3.5" rounded="lg" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
+      <Readout label="vx" value={command.vx.toFixed(2)} />
+      <Readout label="vy" value={command.vy.toFixed(2)} />
+      <Readout label="ωz" value={command.wz.toFixed(2)} />
+    </XStack>
+  );
+}
+
+function Readout({ label, value }: { label: string; value: string }) {
+  return (
+    <XStack gap="1.5">
+      <Text fontFamily="mono" fontSize="sm" opacity={0.6}>
+        {label}
+      </Text>
+      <Text fontFamily="mono" fontSize="sm">
+        {value}
+      </Text>
+    </XStack>
+  );
+}

@@ -3,9 +3,10 @@ import { useKeepAwake } from "expo-keep-awake";
 import { StatusBar } from "expo-status-bar";
 import { useColorScheme } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import { TamaguiProvider } from "tamagui";
 
-import { RosProvider } from "@/ros/RosProvider";
+import { FleetProvider } from "@/ros/FleetProvider";
 
 import { tamaguiConfig } from "../../tamagui.config";
 
@@ -17,14 +18,16 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <TamaguiProvider config={tamaguiConfig} defaultTheme={theme}>
-        <ThemeProvider value={theme === "dark" ? DarkTheme : DefaultTheme}>
-          <RosProvider>
-            <StatusBar hidden />
-            <Stack screenOptions={{ headerShown: false, animation: "fade" }} />
-          </RosProvider>
-        </ThemeProvider>
-      </TamaguiProvider>
+      <SafeAreaProvider>
+        <TamaguiProvider config={tamaguiConfig} defaultTheme={theme}>
+          <ThemeProvider value={theme === "dark" ? DarkTheme : DefaultTheme}>
+            <FleetProvider>
+              <StatusBar hidden />
+              <Stack screenOptions={{ headerShown: false, animation: "fade" }} />
+            </FleetProvider>
+          </ThemeProvider>
+        </TamaguiProvider>
+      </SafeAreaProvider>
     </GestureHandlerRootView>
   );
 }

@@ -4,8 +4,9 @@ import { Text, View, XStack, YStack } from "tamagui";
 import { SecondaryButton } from "@/components/Buttons";
 import { Mono, Muted, Panel, PanelTitle } from "@/components/Panel";
 import { usePalette } from "@/hooks/usePalette";
-import { rollPitchYaw, yawFromQuaternion, type Imu, type LaserScan, type Odometry, type ServoStateList } from "@/ros/robot";
-import { useRos, useTopic } from "@/ros/RosProvider";
+import { rollPitchYaw, yawFromQuaternion, type Imu, type LaserScan, type Odometry, type ServoStateList } from "@/ros/commands";
+import { useRobot, useTopic } from "@/ros/FleetProvider";
+import { nearestObstacle } from "@/ros/telemetry";
 
 type Leg = { name: string; ids: [number, number, number] };
 
@@ -38,32 +39,13 @@ const CENTER = PLOT / 2;
 const PX_PER_M = 52;
 const MAX_RANGE_M = 4;
 
-const DIRECTIONS = ["ahead", "front-left", "left", "rear-left", "behind", "rear-right", "right", "front-right"];
-
-// closest valid return, with its bearing in words (laser frame: 0 ahead, positive to the left)
-function nearestObstacle(scan: LaserScan | null) {
-  if (!scan) return null;
-  let range = Infinity;
-  let angle = 0;
-  for (let i = 0; i < scan.ranges.length; i++) {
-    const r = scan.ranges[i];
-    if (r === null || !Number.isFinite(r) || r < scan.range_min || r > scan.range_max) continue;
-    if (r < range) {
-      range = r;
-      angle = scan.angle_min + i * scan.angle_increment;
-    }
-  }
-  if (!Number.isFinite(range)) return null;
-  const sector = ((Math.round(angle / (Math.PI / 4)) % 8) + 8) % 8;
-  return { range, direction: DIRECTIONS[sector] };
-}
-
 export default function Sensors() {
-  const { bridge } = useRos();
-  const scan = useTopic<LaserScan>("/scan", "sensor_msgs/msg/LaserScan", 250);
-  const imu = useTopic<Imu>("/imu", "sensor_msgs/msg/Imu", 200);
-  const odom = useTopic<Odometry>("/odom", "nav_msgs/msg/Odometry", 250);
-  const servos = useTopic<ServoStateList>("/controller_manager/servo_states", "servo_controller_msgs/msg/ServoStateList", 1000);
+  const session = useRobot();
+  const { bridge, profile } = session;
+  const scan = useTopic<LaserScan>(session, profile.scanTopic, "sensor_msgs/msg/LaserScan", 250);
+  const imu = useTopic<Imu>(session, "/imu", "sensor_msgs/msg/Imu", 200);
+  const odom = useTopic<Odometry>(session, "/odom", "nav_msgs/msg/Odometry", 250);
+  const servos = useTopic<ServoStateList>(session, profile.arm ? "/controller_manager/servo_states" : "", "servo_controller_msgs/msg/ServoStateList", 1000);
 
   const attitude = imu ? rollPitchYaw(imu.orientation) : null;
   const position = odom?.pose.pose.position;
@@ -84,7 +66,7 @@ export default function Sensors() {
   return (
     <XStack flex={1} gap="5" p="6">
       <Panel w={540} p="5" gap="4" rounded="3xl">
-        <SectionHeader title="LiDAR" topic="/scan · LD19" />
+        <SectionHeader title="LiDAR" topic={profile.scanTopic} />
         <YStack flex={1} items="center" justify="center">
           <ScanPlot scan={scan} />
         </YStack>
@@ -99,7 +81,7 @@ export default function Sensors() {
       </Panel>
 
       <YStack flex={1} minW={0} gap="5">
-        <XStack h={200} gap="5">
+        <XStack h={profile.arm ? 200 : undefined} flex={profile.arm ? undefined : 1} gap="5">
           <Panel flex={1} p="5" gap="4" rounded="3xl">
             <SectionHeader title="IMU" topic="/imu" />
             <XStack flex={1} items="center" gap="5">
@@ -126,6 +108,7 @@ export default function Sensors() {
           </Panel>
         </XStack>
 
+        {profile.arm ? (
         <Panel flex={1} p="5" gap="3.5" rounded="3xl">
           <XStack items="baseline" justify="space-between">
             <Text fontSize="lg" fontWeight="600">
@@ -172,6 +155,7 @@ export default function Sensors() {
             </XStack>
           </YStack>
         </Panel>
+        ) : null}
       </YStack>
     </XStack>
   );

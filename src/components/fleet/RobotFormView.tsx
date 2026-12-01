@@ -1,0 +1,147 @@
+import { useState } from 'react'
+import { Input, Label, Text, View, XStack, YStack } from 'tamagui'
+
+import { RobotGlyph } from '@/components/icons'
+import { usePalette } from '@/hooks/usePalette'
+import type { FormErrors, RobotForm } from '@/ros/fleetStore'
+import { PROFILES, ROBOT_TYPES, type RobotType } from '@/ros/profiles'
+
+// The robot's type, name, address and ports, as the add card and a card's edit
+// view show them. The type picker fills the card's top half; the fields sit below.
+
+export function TypePicker({ value, onChange }: { value: RobotType; onChange: (type: RobotType) => void }) {
+  const { ink } = usePalette()
+  return (
+    <XStack flex={1} minH={190} gap="2.5" p="3.5" bg="color-1" role="radiogroup" aria-label="Robot type">
+      {ROBOT_TYPES.map((type) => {
+        const selected = type === value
+        const profile = PROFILES[type]
+        return (
+          <YStack
+            key={type}
+            theme={selected ? 'accent' : undefined}
+            flex={1}
+            items="center"
+            justify="center"
+            gap="2"
+            rounded="xl"
+            bg="background"
+            borderWidth={2}
+            borderColor={selected ? 'brand-500' : 'border-color'}
+            role="radio"
+            aria-checked={selected}
+            aria-label={profile.label}
+            onPress={() => onChange(type)}
+          >
+            <RobotGlyph body={profile.body} size={64} color={ink} strokeWidth={1.9} />
+            <Text fontSize="base" fontWeight="600" text="center">
+              {profile.label}
+            </Text>
+            <Text fontSize="xs" opacity={0.7} text="center" px="2">
+              {profile.body === 'walker' ? 'Hexapod, arm' : 'Wheeled rover'}
+            </Text>
+          </YStack>
+        )
+      })}
+    </XStack>
+  )
+}
+
+export function RobotFields({
+  form,
+  errors,
+  onChange,
+}: {
+  form: RobotForm
+  errors: FormErrors
+  onChange: (patch: Partial<RobotForm>) => void
+}) {
+  const { accent } = usePalette()
+  const [portsOpen, setPortsOpen] = useState(false)
+  const portError = errors.bridgePort ?? errors.videoPort
+  return (
+    <YStack gap="2.5">
+      <XStack gap="2.5">
+        <Field id="robot-name" label="Name" value={form.name} error={errors.name} onChange={(name) => onChange({ name })} />
+        <Field
+          id="robot-address"
+          label="Address"
+          value={form.host}
+          error={errors.host}
+          mono
+          keyboard="url"
+          onChange={(host) => onChange({ host })}
+        />
+      </XStack>
+      {portsOpen || portError ? (
+        <XStack gap="2.5">
+          <Field
+            id="bridge-port"
+            label="rosbridge port"
+            value={form.bridgePort}
+            error={errors.bridgePort}
+            mono
+            keyboard="number-pad"
+            onChange={(bridgePort) => onChange({ bridgePort })}
+          />
+          <Field
+            id="video-port"
+            label="Video port"
+            value={form.videoPort}
+            error={errors.videoPort}
+            mono
+            keyboard="number-pad"
+            onChange={(videoPort) => onChange({ videoPort })}
+          />
+        </XStack>
+      ) : (
+        <XStack items="center" gap="2">
+          <Text flex={1} fontFamily="mono" fontSize="xs" opacity={0.7}>
+            rosbridge {form.bridgePort} · video {form.videoPort}
+          </Text>
+          <View h={40} px="2" justify="center" rounded="md" role="button" aria-label="Edit ports" onPress={() => setPortsOpen(true)}>
+            <Text fontSize="sm" fontWeight="600" style={{ color: accent }}>
+              Edit ports
+            </Text>
+          </View>
+        </XStack>
+      )}
+    </YStack>
+  )
+}
+
+function Field(props: {
+  id: string
+  label: string
+  value: string
+  error?: string
+  mono?: boolean
+  keyboard?: 'url' | 'number-pad'
+  onChange: (value: string) => void
+}) {
+  return (
+    <YStack flex={1} minW={0} gap="1">
+      <Label htmlFor={props.id} fontSize="xs" fontWeight="500" opacity={0.75} lineHeight={16}>
+        {props.label}
+      </Label>
+      <Input
+        id={props.id}
+        value={props.value}
+        onChangeText={props.onChange}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType={props.keyboard ?? 'default'}
+        h={48}
+        fontFamily={props.mono ? 'mono' : undefined}
+        fontSize="base"
+        borderColor={props.error ? 'stop-500' : 'border-color'}
+        aria-invalid={props.error ? true : undefined}
+      />
+      {props.error ? (
+        <Text fontSize="xs" color="stop-500">
+          {props.error}
+        </Text>
+      ) : null}
+    </YStack>
+  )
+}
