@@ -1,4 +1,4 @@
-import { Slot, useLocalSearchParams } from "expo-router";
+import { Slot, useGlobalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { Text, View, YStack } from "tamagui";
 
@@ -10,7 +10,8 @@ import { backToFleet } from "@/navigation";
 import { RobotProvider, useRobot, useRobots, useSession, useSessionState } from "@/ros/FleetProvider";
 
 export default function RobotLayout() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  // the focused robot route's id: replacing one robot's screens with another's keeps this layout
+  const { id } = useGlobalSearchParams<{ id: string }>();
   // the robot's current session: an edit replaces it, removing the robot ends it
   const session = useSession(id);
   const known = useRobots().some((r) => r.id === id);
