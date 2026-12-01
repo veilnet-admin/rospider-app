@@ -27,6 +27,11 @@ describe('robot profiles', () => {
     expect(rover.limits.wz).toBeLessThanOrEqual(0.5)
   })
 
+  it('reads the ROSOrin LiDAR where its startup publishes it', () => {
+    // the robot's startup renames the driver's /scan to /scan_raw; nothing publishes /scan
+    expect(PROFILES['rosorin-mecanum'].scanTopic).toBe('/scan_raw')
+  })
+
   it('gives each mode of a type its own id and service namespace', () => {
     for (const type of ROBOT_TYPES) {
       const { modes } = PROFILES[type]

@@ -142,7 +142,8 @@ export const PROFILES: Record<RobotType, Profile> = {
       depth: '/depth_cam/depth0/image_raw',
     },
     camera: { width: 640, height: 400 },
-    scanTopic: '/scan',
+    // its startup renames the LiDAR driver's /scan to /scan_raw
+    scanTopic: '/scan_raw',
     batteryTopic: '/ros_robot_controller/battery',
     arm: false,
     gait: false,
