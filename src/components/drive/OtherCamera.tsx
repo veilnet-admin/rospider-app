@@ -1,15 +1,14 @@
-import { router } from 'expo-router'
 import { useState } from 'react'
 import { Text, View, XStack, YStack } from 'tamagui'
 
 import { useFleet, useRobots, useSessionState } from '@/ros/FleetProvider'
-import type { RobotSession } from '@/ros/session'
+import { SMALL_STREAM, type RobotSession } from '@/ros/session'
+import { colorTokens } from '@/theme/palettes'
 
-import { CARD_LOW_RES } from '../fleet/FleetCard'
 import { CameraIcon, CaretIcon, CloseIcon } from '../icons'
 import { MjpegView } from '../MjpegView'
 import { GLASS, GLASS_BORDER } from '../Overlay'
-import { robotHref } from '../RobotTopBar'
+import { switchRobot } from '@/navigation'
 
 // another robot's camera in a small window; tapping it takes control of that robot
 export function OtherCamera({ current }: { current: RobotSession }) {
@@ -26,7 +25,7 @@ export function OtherCamera({ current }: { current: RobotSession }) {
   if (!shown) {
     return (
       <XStack theme="dark" h={48} items="center" gap="2" px="3.5" rounded="xl" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER} role="button" onPress={() => setShown(true)}>
-        <CameraIcon size={18} color="#f7f8fa" />
+        <CameraIcon size={18} color={colorTokens['surface-50']} />
         <Text fontSize="sm" fontWeight="600">
           Other cameras
         </Text>
@@ -38,15 +37,25 @@ export function OtherCamera({ current }: { current: RobotSession }) {
     <YStack theme="dark" w={288} rounded="xl" overflow="hidden" bg="rgba(13,15,19,0.88)" borderWidth={1} borderColor="rgba(255,255,255,0.14)" aria-label={`${picked.entry.name} camera`}>
       <XStack items="center" gap="1" pl="3" pr="0.5" py="0.5">
         <LinkDot session={picked} />
-        <XStack h={44} items="center" gap="1.5" px="2" rounded="md" role="button" aria-label={`Choose which robot's camera to show. Showing ${picked.entry.name}`} onPress={() => setPicking((p) => !p)}>
+        <XStack
+          h={44}
+          items="center"
+          gap="1.5"
+          px="2"
+          rounded="md"
+          role={others.length > 1 ? 'button' : undefined}
+          aria-label={others.length > 1 ? `Choose which robot's camera to show. Showing ${picked.entry.name}` : `${picked.entry.name} camera`}
+          aria-expanded={others.length > 1 ? picking : undefined}
+          onPress={others.length > 1 ? () => setPicking((p) => !p) : undefined}
+        >
           <Text fontSize="sm" fontWeight="600">
             {picked.entry.name}
           </Text>
-          {others.length > 1 ? <CaretIcon size={14} color="#a3aab7" up={picking} /> : null}
+          {others.length > 1 ? <CaretIcon size={14} color={colorTokens['surface-400']} up={picking} /> : null}
         </XStack>
         <View flex={1} />
         <View w={44} h={44} items="center" justify="center" rounded="md" role="button" aria-label="Hide the other camera" onPress={() => setShown(false)}>
-          <CloseIcon color="#c8cdd6" />
+          <CloseIcon color={colorTokens['surface-300']} />
         </View>
       </XStack>
       {picking && others.length > 1 ? (
@@ -64,7 +73,7 @@ export function OtherCamera({ current }: { current: RobotSession }) {
       ) : null}
       <PickedVideo session={picked} onTake={() => {
         current.halt()
-        router.replace(robotHref(picked.entry.id))
+        switchRobot(picked.entry.id)
       }} />
     </YStack>
   )
@@ -72,7 +81,8 @@ export function OtherCamera({ current }: { current: RobotSession }) {
 
 function LinkDot({ session }: { session: RobotSession }) {
   const { status } = useSessionState(session)
-  return <View w={8} h={8} rounded="full" bg={status === 'connected' ? 'ok-400' : 'surface-500'} />
+  const online = status === 'connected'
+  return <View w={8} h={8} rounded="full" bg={online ? 'ok-400' : 'surface-500'} aria-label={online ? 'online' : 'offline'} />
 }
 
 function PickedVideo({ session, onTake }: { session: RobotSession; onTake: () => void }) {
@@ -81,7 +91,7 @@ function PickedVideo({ session, onTake }: { session: RobotSession; onTake: () =>
   return (
     <View h={162} bg="video">
       {online ? (
-        <MjpegView key={status} url={session.videoUrl(session.profile.feeds.rgb, CARD_LOW_RES)} compact fit="cover" />
+        <MjpegView url={session.videoUrl(session.profile.feeds.rgb, SMALL_STREAM)} compact fit="cover" />
       ) : (
         <YStack flex={1} items="center" justify="center">
           <Text fontSize="sm" opacity={0.7}>
@@ -91,7 +101,7 @@ function PickedVideo({ session, onTake }: { session: RobotSession; onTake: () =>
       )}
       {online ? (
         <XStack position="absolute" t={0} l={0} r={0} b={0} items="flex-end" p="2.5" role="button" aria-label={`Take control of ${session.entry.name}`} onPress={onTake}>
-          <Text fontSize="xs" color="#c8cdd6">
+          <Text fontSize="xs" color="surface-300">
             Tap to take control
           </Text>
         </XStack>

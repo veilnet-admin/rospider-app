@@ -1,4 +1,4 @@
-import { shapeAxis } from './shaping'
+import { clampDt, shapeAxis, slew } from './shaping'
 
 // Where the Spider's gripper should be, held in the app and moved at steady
 // rates by the controls. The arm is then told to go there; it is never asked
@@ -36,7 +36,7 @@ type Axis = keyof Cylindrical
 const AXES: Axis[] = ['r', 'yaw', 'z', 'pitch']
 const ZERO: Cylindrical = { r: 0, yaw: 0, z: 0, pitch: 0 }
 
-const clamp = (v: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, v))
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
 export class ArmTarget {
   target: Cylindrical | null = null
@@ -62,7 +62,7 @@ export class ArmTarget {
     const target = this.target
     if (!target) return false
     const top = SPEEDS[speed]
-    const dtS = dtMs / 1000
+    const dtS = clampDt(dtMs) / 1000
     const desired: Cylindrical = {
       r: shapeAxis(input.reach) * top.linear,
       yaw: -shapeAxis(input.turn) * top.yaw,
@@ -75,16 +75,14 @@ export class ArmTarget {
     const next = { ...target }
     let moved = false
     for (const axis of AXES) {
-      const v = velocity[axis]
-      const want = desired[axis]
-      const slowing = Math.abs(want) < Math.abs(v) || Math.sign(want) * Math.sign(v) < 0
-      const accel = (maxFor[axis] / RAMP_S) * (slowing ? STOP_FACTOR : 1)
-      const step = accel * dtS
-      velocity[axis] = Math.abs(want - v) <= step ? want : v + Math.sign(want - v) * step
+      velocity[axis] = slew(velocity[axis], desired[axis], maxFor[axis] / RAMP_S, dtS, STOP_FACTOR)
       if (velocity[axis] === 0) continue
-      const value = clamp(target[axis] + velocity[axis] * dtS, WORKSPACE[axis])
-      // at an edge of the box: stop pushing on that axis
-      if (value === WORKSPACE[axis][0] || value === WORKSPACE[axis][1]) velocity[axis] = 0
+      // an arm read outside the box may only move back toward it, never jump to its edge
+      const lo = Math.min(WORKSPACE[axis][0], target[axis])
+      const hi = Math.max(WORKSPACE[axis][1], target[axis])
+      const value = clamp(target[axis] + velocity[axis] * dtS, lo, hi)
+      // at an edge: stop pushing on that axis
+      if (value === lo || value === hi) velocity[axis] = 0
       if (value !== target[axis]) {
         next[axis] = value
         moved = true
@@ -95,12 +93,12 @@ export class ArmTarget {
     return moved
   }
 
-  // the arm reached the current target
-  accept() {
-    if (this.target) this.lastGood = { ...this.target }
+  // the arm's solver could reach `solved`, a target this sent it (the target may have moved on since)
+  accept(solved: Cylindrical) {
+    this.lastGood = { ...solved }
   }
 
-  // the arm cannot reach the current target: go back to the last one it could, and stop
+  // the arm's solver cannot reach the target sent: go back to the last one it could, and stop
   reject() {
     if (this.lastGood) this.target = { ...this.lastGood }
     this.velocity = ZERO

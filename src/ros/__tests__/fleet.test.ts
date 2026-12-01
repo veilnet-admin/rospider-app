@@ -1,6 +1,6 @@
 import { Fleet } from '../fleet'
 import type { RobotEntry } from '../fleetStore'
-import type { BridgeLike } from '../session'
+import type { BridgeLike } from '../rosbridge'
 
 type Fake = BridgeLike & { url: string; published: string[]; connected: () => void }
 
@@ -108,6 +108,7 @@ describe('Fleet', () => {
     const { fleet, bridges } = make([spider, rover])
     fleet.start()
     bridges.forEach((b) => b.connected())
+    bridges.forEach((b) => (b.published = []))
     fleet.stopAll()
     expect(bridges[0].published).toEqual(expect.arrayContaining(['/controller/traveling', '/controller/run_actionset']))
     expect(bridges[1].published).toContain('/cmd_vel')
@@ -115,13 +116,43 @@ describe('Fleet', () => {
     expect(fleet.session('r')?.getState().stopped).toBe(true)
   })
 
-  it('halts every robot when the app goes to the background, without locking them', () => {
+  it('stops every robot when the app goes to the background, without locking them', () => {
     const { fleet, bridges } = make([spider, rover])
     fleet.start()
     bridges.forEach((b) => b.connected())
-    fleet.haltAll()
-    expect(bridges[0].published).toEqual(['/controller/traveling'])
+    bridges.forEach((b) => (b.published = []))
+    fleet.pauseAll()
+    expect(bridges[0].published).toEqual(['/controller/traveling', '/controller/run_actionset'])
     expect(bridges[1].published).toEqual(['/cmd_vel'])
     expect(fleet.session('s')?.getState().stopped).toBe(false)
+  })
+
+  it('keeps a STOP across an edit that relinks the robot', () => {
+    const { fleet } = make([rover])
+    fleet.start()
+    fleet.session('r')!.stop()
+    fleet.update('r', { ...rover, host: '192.168.4.187' })
+    expect(fleet.session('r')?.getState().stopped).toBe(true)
+  })
+
+  it('has the new session in place when listeners hear of an edit', () => {
+    const { fleet } = make([rover])
+    fleet.start()
+    const old = fleet.session('r')
+    let seen: unknown = null
+    fleet.subscribe(() => (seen = fleet.session('r')))
+    fleet.update('r', { ...rover, host: '192.168.4.187' })
+    expect(seen).not.toBe(old)
+    expect(seen).toBe(fleet.session('r'))
+  })
+
+  it('starts once, and afresh after dispose', () => {
+    const { fleet, bridges } = make([rover])
+    fleet.start()
+    fleet.start()
+    expect(bridges).toHaveLength(1)
+    fleet.dispose()
+    fleet.start()
+    expect(bridges).toHaveLength(2)
   })
 })

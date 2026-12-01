@@ -1,29 +1,36 @@
-import { Redirect, Slot, useLocalSearchParams } from "expo-router";
+import { Slot, useLocalSearchParams } from "expo-router";
+import { useEffect, useState } from "react";
 import { Text, View, YStack } from "tamagui";
 
 import { PrimaryButton } from "@/components/Buttons";
 import { StopIcon } from "@/components/icons";
-import { RobotTopBar } from "@/components/RobotTopBar";
+import { RobotSwitcher, RobotTopBar } from "@/components/RobotTopBar";
 import { usePalette } from "@/hooks/usePalette";
-import { RobotProvider, useFleet, useRobot, useRobots, useSessionState } from "@/ros/FleetProvider";
+import { backToFleet } from "@/navigation";
+import { RobotProvider, useRobot, useSession, useSessionState } from "@/ros/FleetProvider";
 
 export default function RobotLayout() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const fleet = useFleet();
-  // re-render when the fleet changes, so a removed robot leaves its screens
-  useRobots();
-  const session = fleet.session(id);
+  // the robot's current session: an edit replaces it, removing the robot ends it
+  const session = useSession(id);
+  const [switching, setSwitching] = useState(false);
 
-  if (!session) return <Redirect href="/" />;
+  // a robot removed from the fleet takes its screens with it
+  useEffect(() => {
+    if (!session) backToFleet();
+  }, [session]);
+
+  if (!session) return null;
 
   return (
     <RobotProvider value={session}>
       <YStack flex={1} bg="background">
-        <RobotTopBar />
+        <RobotTopBar switching={switching} onSwitch={setSwitching} />
         <YStack flex={1} minH={0}>
           <Slot />
           <StoppedOverlay />
         </YStack>
+        {switching ? <RobotSwitcher current={session} onClose={() => setSwitching(false)} /> : null}
       </YStack>
     </RobotProvider>
   );

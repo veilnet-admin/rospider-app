@@ -96,13 +96,17 @@ describe('ArmDriver', () => {
     driver.tick(reach, 'normal', 100)
     solves[0].answer.resolve({ success: true, pulse: [500, 700, 155, 70] })
     await flush()
-    for (let i = 0; i < 5; i++) driver.tick(idle, 'normal', 100)
+    for (let i = 0; i < 5; i++) {
+      driver.tick(idle, 'normal', 100)
+      solves.forEach((s) => s.answer.resolve({ success: true, pulse: [500, 700, 155, 70] }))
+      await flush()
+    }
     const asked = solves.length
     for (let i = 0; i < 10; i++) driver.tick(idle, 'normal', 100)
     expect(solves).toHaveLength(asked)
   })
 
-  it('rests: stows the arm, drops an answer that was on its way, and reads the pose again on the next move', async () => {
+  it('rests: stows the arm, drops an answer that was on its way, and reads the pose again once it has stowed', async () => {
     const { robot, poses, solves, servos } = fakeRobot()
     const driver = new ArmDriver(robot)
     driver.tick(reach, 'normal', 100)
@@ -114,7 +118,59 @@ describe('ArmDriver', () => {
     await flush()
     expect(servos).toHaveLength(1)
     expect(servos[0].positions.map(([id]) => id)).toEqual([19, 20, 21, 22, 23])
+    // while it stows, reading it would catch it mid-move
+    driver.tick(reach, 'normal', 100)
+    expect(poses).toHaveLength(1)
+    for (let i = 0; i < 15; i++) driver.tick(reach, 'normal', 100)
+    expect(poses).toHaveLength(2)
+  })
+
+  it('drops an answer that arrives after it was switched off, and reads the arm afresh', async () => {
+    const { robot, poses, solves, servos } = fakeRobot()
+    const driver = new ArmDriver(robot)
+    driver.tick(reach, 'normal', 100)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    driver.deactivate()
+    solves[0].answer.resolve({ success: true, pulse: [510, 690, 160, 75] })
+    await flush()
+    expect(servos).toEqual([])
     driver.tick(reach, 'normal', 100)
     expect(poses).toHaveLength(2)
+  })
+
+  it('stretches a servo move over the time since the last one, so a lag never speeds the arm up', async () => {
+    const { robot, poses, solves, servos } = fakeRobot()
+    const driver = new ArmDriver(robot)
+    driver.tick(reach, 'normal', 100)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    solves[0].answer.resolve({ success: true, pulse: [500, 700, 155, 70] })
+    await flush()
+    // a slow answer: eight ticks go by while the target keeps moving
+    driver.tick(reach, 'normal', 100)
+    for (let i = 0; i < 7; i++) driver.tick(reach, 'normal', 100)
+    solves[1].answer.resolve({ success: true, pulse: [505, 700, 155, 70] })
+    await flush()
+    // the next request carries those eight ticks of movement, and takes that long to make
+    driver.tick(reach, 'normal', 100)
+    solves[2].answer.resolve({ success: true, pulse: [510, 700, 155, 70] })
+    await flush()
+    expect(servos[2].duration).toBeGreaterThan(0.7)
+  })
+
+  it('treats a move it could not send as not made', async () => {
+    const { robot, poses, solves } = fakeRobot()
+    robot.setServos = () => false
+    const driver = new ArmDriver(robot)
+    driver.tick(reach, 'normal', 100)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    solves[0].answer.resolve({ success: true, pulse: [510, 690, 160, 75] })
+    await flush()
+    expect(driver.target()?.r).toBeCloseTo(0.15)
   })
 })

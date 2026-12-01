@@ -74,8 +74,8 @@ describe('ArmTarget', () => {
     const arm = new ArmTarget()
     arm.set(seed)
     hold(arm, { ...idle, reach: 1 }, 300)
-    arm.accept()
     const good = { ...arm.target! }
+    arm.accept(good)
     hold(arm, { ...idle, reach: 1 }, 300)
     arm.reject()
     expect(arm.target).toEqual(good)
@@ -91,5 +91,41 @@ describe('ArmTarget', () => {
     expect(x).toBeCloseTo(0)
     expect(y).toBeCloseTo(0.2)
     expect(z).toBeCloseTo(0.05)
+  })
+})
+
+describe('ArmTarget, edge cases', () => {
+  it('moves an arm that starts outside the box only back toward it, never jumping', () => {
+    const arm = new ArmTarget()
+    arm.set({ r: 0.15, yaw: 0, z: 0.4, pitch: 0 })
+    hold(arm, { ...idle, lift: 1 }, 200)
+    expect(arm.target!.z).toBeCloseTo(0.4)
+    hold(arm, { ...idle, lift: -1 }, 100)
+    expect(arm.target!.z).toBeLessThan(0.4)
+    expect(arm.target!.z).toBeGreaterThan(0.39)
+  })
+
+  it('ignores a clock that runs backwards and caps one that leaps', () => {
+    const arm = new ArmTarget()
+    arm.set(seed)
+    hold(arm, { ...idle, reach: 1 }, 500)
+    const before = arm.target!.r
+    arm.advance({ ...idle, reach: 1 }, 'normal', -1000)
+    expect(arm.target!.r).toBeGreaterThanOrEqual(before)
+    const mid = arm.target!.r
+    arm.advance({ ...idle, reach: 1 }, 'normal', 5000)
+    expect(arm.target!.r - mid).toBeLessThanOrEqual(SPEEDS.normal.linear * 0.2 + 1e-9)
+  })
+
+  it('remembers as reachable the target that was solved, not where the target has since moved', () => {
+    const arm = new ArmTarget()
+    arm.set(seed)
+    hold(arm, { ...idle, reach: 1 }, 300)
+    const solved = { ...arm.target! }
+    hold(arm, { ...idle, reach: 1 }, 300)
+    arm.accept(solved)
+    hold(arm, { ...idle, reach: 1 }, 100)
+    arm.reject()
+    expect(arm.target).toEqual(solved)
   })
 })

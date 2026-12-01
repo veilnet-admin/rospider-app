@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { ArmDriver } from '@/motion/armDriver'
 import type { ArmInput, ArmSpeed } from '@/motion/armTarget'
@@ -15,9 +15,10 @@ const IDLE: ArmInput = { reach: 0, turn: 0, lift: 0, wrist: 0 }
 export function useArmControl(session: RobotSession, active: boolean, speed: ArmSpeed) {
   const { robot } = session
   const input = useRef<ArmInput>({ ...IDLE })
-  const [driver] = useState(() => new ArmDriver(robot))
+  const driver = useMemo(() => new ArmDriver(robot), [robot])
   const speedRef = useRef(speed)
-  const [grip, setGrip] = useState<'open' | 'closed'>('open')
+  // the gripper cannot be read, so its state is unknown until the first tap
+  const [grip, setGrip] = useState<'open' | 'closed' | null>(null)
 
   useEffect(() => {
     speedRef.current = speed
@@ -25,15 +26,16 @@ export function useArmControl(session: RobotSession, active: boolean, speed: Arm
 
   useEffect(() => {
     if (!active) return
-    let last = Date.now()
+    let last = performance.now()
     const timer = setInterval(() => {
-      const now = Date.now()
+      const now = performance.now()
       driver.tick(input.current, speedRef.current, now - last)
       last = now
     }, ARM_TICK_MS)
     return () => {
       clearInterval(timer)
       input.current = { ...IDLE }
+      driver.deactivate()
     }
   }, [active, driver])
 
@@ -45,11 +47,13 @@ export function useArmControl(session: RobotSession, active: boolean, speed: Arm
     setLift(y: number) {
       input.current = { ...input.current, lift: y }
     },
-    setWrist(direction: -1 | 0 | 1) {
-      input.current = { ...input.current, wrist: direction }
+    // the wrist moves while one button is held; letting go of one releases only its own direction
+    setWrist(direction: -1 | 1, held: boolean) {
+      const wrist = held ? direction : input.current.wrist === direction ? 0 : input.current.wrist
+      input.current = { ...input.current, wrist }
     },
     toggleGrip() {
-      const next = grip === 'open' ? 'closed' : 'open'
+      const next = grip === 'closed' ? 'open' : 'closed'
       setGrip(next)
       robot.setServos([[ARM.gripperId, next === 'open' ? ARM.gripperOpen : ARM.gripperClosed]], GRIP_MOVE_S)
     },

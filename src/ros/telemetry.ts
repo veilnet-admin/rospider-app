@@ -10,6 +10,23 @@ export function batteryReading(mv: number | null): { label: string; low: boolean
   return { label: `${(mv / 1000).toFixed(1)} V`, low: mv <= BATTERY_WARN_MV }
 }
 
+// a return that is a real reading within `maxM`
+const valid = (scan: LaserScan, r: number | null, maxM: number): r is number =>
+  r !== null && Number.isFinite(r) && r >= scan.range_min && r <= Math.min(maxM, scan.range_max)
+
+// each valid return within `maxM` in the robot's frame, seen from above: x to the right, y ahead (m)
+export function scanPoints(scan: LaserScan | null, maxM: number): { r: number; x: number; y: number }[] {
+  if (!scan) return []
+  const points: { r: number; x: number; y: number }[] = []
+  scan.ranges.forEach((r, i) => {
+    if (!valid(scan, r, maxM)) return
+    // laser frame: angle 0 ahead, positive to the left
+    const a = scan.angle_min + i * scan.angle_increment
+    points.push({ r, x: -r * Math.sin(a), y: r * Math.cos(a) })
+  })
+  return points
+}
+
 const DIRECTIONS = ['ahead', 'front-left', 'left', 'rear-left', 'behind', 'rear-right', 'right', 'front-right']
 
 // closest valid return, with its bearing in words (laser frame: 0 ahead, positive to the left)
@@ -19,7 +36,7 @@ export function nearestObstacle(scan: LaserScan | null): { range: number; direct
   let angle = 0
   for (let i = 0; i < scan.ranges.length; i++) {
     const r = scan.ranges[i]
-    if (r === null || !Number.isFinite(r) || r < scan.range_min || r > scan.range_max) continue
+    if (!valid(scan, r, Infinity)) continue
     if (r < range) {
       range = r
       angle = scan.angle_min + i * scan.angle_increment

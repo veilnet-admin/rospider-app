@@ -9,7 +9,8 @@ export type ModeKind = 'color' | 'lidar' | 'plain' | 'trajectory'
 
 export type ModeDef = {
   id: string
-  // service namespace: <ns>/enter, /exit, /heartbeat, /set_running
+  // service namespace: <ns>/enter, /exit, /heartbeat, /set_running, and for colour
+  // modes /set_target_color, /get_target_color and /set_threshold
   ns: string
   name: string
   description: string
@@ -44,6 +45,17 @@ export type Profile = {
   actions: boolean
 }
 
+const LINE_MODE: ModeDef = {
+  id: 'line',
+  ns: '/line_following',
+  name: 'Line following',
+  description: 'Follows a colored line on the floor. You pick the line’s color on the camera image.',
+  uses: 'Camera',
+  kind: 'color',
+  feed: '/line_following/image_result',
+  hint: 'Tap the line to set its color',
+}
+
 const LIDAR_MODE: Omit<ModeDef, 'description'> = {
   id: 'lidar',
   ns: '/lidar_app',
@@ -74,16 +86,7 @@ export const PROFILES: Record<RobotType, Profile> = {
     gait: true,
     actions: true,
     modes: [
-      {
-        id: 'line',
-        ns: '/line_following',
-        name: 'Line following',
-        description: 'Follows a colored line on the floor. You pick the line’s color on the camera image.',
-        uses: 'Camera',
-        kind: 'color',
-        feed: '/line_following/image_result',
-        hint: 'Tap the line to set its color',
-      },
+      LINE_MODE,
       {
         id: 'kick',
         ns: '/intelligent_kick',
@@ -145,16 +148,7 @@ export const PROFILES: Record<RobotType, Profile> = {
     gait: false,
     actions: false,
     modes: [
-      {
-        id: 'line',
-        ns: '/line_following',
-        name: 'Line following',
-        description: 'Follows a colored line on the floor. You pick the line’s color on the camera image.',
-        uses: 'Camera',
-        kind: 'color',
-        feed: '/line_following/image_result',
-        hint: 'Tap the line to set its color',
-      },
+      LINE_MODE,
       {
         id: 'tracking',
         ns: '/object_tracking',

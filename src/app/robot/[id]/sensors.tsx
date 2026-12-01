@@ -4,9 +4,9 @@ import { Text, View, XStack, YStack } from "tamagui";
 import { SecondaryButton } from "@/components/Buttons";
 import { Mono, Muted, Panel, PanelTitle } from "@/components/Panel";
 import { usePalette } from "@/hooks/usePalette";
-import { rollPitchYaw, yawFromQuaternion, type Imu, type LaserScan, type Odometry, type ServoStateList } from "@/ros/commands";
+import { ARM, rollPitchYaw, yawFromQuaternion, type Imu, type LaserScan, type Odometry, type ServoStateList } from "@/ros/commands";
 import { useRobot, useTopic } from "@/ros/FleetProvider";
-import { nearestObstacle } from "@/ros/telemetry";
+import { nearestObstacle, scanPoints } from "@/ros/telemetry";
 
 type Leg = { name: string; ids: [number, number, number] };
 
@@ -22,15 +22,12 @@ const RIGHT_LEGS: Leg[] = [
   { name: "RR", ids: [18, 16, 14] },
 ];
 const ARM_SERVOS: { name: string; id: number }[] = [
-  { name: "J1", id: 19 },
-  { name: "J2", id: 20 },
-  { name: "J3", id: 21 },
-  { name: "J4", id: 22 },
-  { name: "J5", id: 23 },
-  { name: "Grip", id: 24 },
+  ...ARM.joints.map((id, i) => ({ name: `J${i + 1}`, id })),
+  { name: "Grip", id: ARM.gripperId },
 ];
 const PARTS = ["Coxa", "Femur", "Tibia"];
-const SERVO_COUNT = 24;
+// eighteen leg servos, then the arm's
+const SERVO_COUNT = ARM.gripperId;
 
 const deg = (rad: number) => `${((rad * 180) / Math.PI).toFixed(1)}°`;
 
@@ -243,17 +240,10 @@ function Reading({ label, value }: { label: string; value: string }) {
 function ScanPlot({ scan }: { scan: LaserScan | null }) {
   const { accent, ink, surface } = usePalette();
 
-  let points = "";
-  if (scan) {
-    scan.ranges.forEach((r, i) => {
-      if (r === null || !Number.isFinite(r) || r < scan.range_min || r > MAX_RANGE_M) return;
-      const a = scan.angle_min + i * scan.angle_increment;
-      // laser frame: x forward, y left; screen: forward is up
-      const sx = CENTER - r * Math.sin(a) * PX_PER_M;
-      const sy = CENTER - r * Math.cos(a) * PX_PER_M;
-      points += `M${sx.toFixed(1)} ${sy.toFixed(1)}h0.01`;
-    });
-  }
+  // screen: forward is up
+  const points = scanPoints(scan, MAX_RANGE_M)
+    .map((p) => `M${(CENTER + p.x * PX_PER_M).toFixed(1)} ${(CENTER - p.y * PX_PER_M).toFixed(1)}h0.01`)
+    .join("");
 
   return (
     <Svg width={PLOT} height={PLOT} viewBox={`0 0 ${PLOT} ${PLOT}`} accessibilityLabel="LiDAR scan around the robot, out to 4 meters">

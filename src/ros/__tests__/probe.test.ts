@@ -1,5 +1,5 @@
 import { probeRobot, type ProbeResult } from '../probe'
-import type { BridgeLike } from '../session'
+import type { BridgeLike } from '../rosbridge'
 
 type Script = { connects: boolean; topics?: string[] }
 
@@ -37,7 +37,7 @@ function scripted({ connects, topics = [] }: Script) {
 
 const target = { host: '192.168.4.186', bridgePort: 9090, videoPort: 8080, type: 'rosorin-mecanum' as const }
 
-const okVideo = () => Promise.resolve({ text: () => Promise.resolve('<a href="/stream?topic=/a">a</a><a href="/stream?topic=/b">b</a>') })
+const okVideo = () => Promise.resolve({ ok: true, text: () => Promise.resolve('<a href="/stream?topic=/a">a</a><a href="/stream?topic=/b">b</a>') })
 
 describe('probeRobot', () => {
   it('passes every check for a reachable robot of the chosen type, and closes its link', async () => {
@@ -65,5 +65,14 @@ describe('probeRobot', () => {
     expect(result.video).toEqual({ ok: false, detail: 'Not reachable' })
     expect(result.type.ok).toBe(false)
     expect(bridge.closed).toBe(true)
+  })
+
+  it('fails the video check for a server that is not a camera server', async () => {
+    const rosbridgeOnVideoPort = () => Promise.resolve({ ok: false, text: () => Promise.resolve('Can "Upgrade" only to "WebSocket".') })
+    const result = await probeRobot(target, () => scripted({ connects: true }), rosbridgeOnVideoPort as never)
+    expect(result.video.ok).toBe(false)
+    const emptyServer = () => Promise.resolve({ ok: true, text: () => Promise.resolve('<html></html>') })
+    const empty = await probeRobot(target, () => scripted({ connects: true }), emptyServer as never)
+    expect(empty.video).toEqual({ ok: false, detail: 'No camera feeds' })
   })
 })

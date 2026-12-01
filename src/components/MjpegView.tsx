@@ -1,26 +1,29 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { WebView, type WebViewMessageEvent } from 'react-native-webview'
 import { Button, Text, View, YStack } from 'tamagui'
 
+import { colorTokens } from '@/theme/palettes'
+
 type Props = {
   url: string
-  // a depth stream laid over the picture, stretched to its frame and colored
+  // a depth stream laid over the picture, scaled exactly as the picture is, and colored
   overlayUrl?: string
+  // the depth overlay could not be loaded
+  onOverlayError?: () => void
   // normalized image coordinates of a tap, 0..1
   onTap?: (x: number, y: number) => void
-  // 'depth' recolors the main stream itself as depth
-  colorize?: 'depth'
-  // a small tile: no retry button, just a quiet notice
+  // a small tile: no retry button, it retries on its own
   compact?: boolean
   // 'cover' fills the box and crops the edges; 'contain' (the default) shows the whole picture
   fit?: 'contain' | 'cover'
+  // change it to reload the stream, e.g. when the robot's link comes back
+  reloadKey?: string | number
 }
 
 // web_video_server squeezes mono16 depth (mm) into 8 bits by about /256, so a
 // room-scale scene arrives as levels 0-15: near black. This filter stretches
 // each level into one 256 mm band and colors it: no reading is transparent, red
-// is near, blue is about 3.75 m. It works on the rendered stream, so the
-// cross-origin image never needs to be read.
+// is near, and the last colour is 3.84 m and beyond.
 export const DEPTH_BAND_MM = 256
 export const DEPTH_COLORS = [
   '#7a0403', '#b31e05', '#db3a0b', '#f2650f', '#fb8f22', '#f6b734', '#e2d838', '#b6f13a',
@@ -37,38 +40,52 @@ const DEPTH_FILTER = `<svg width="0" height="0" style="position:absolute"><filte
 
 // how much of the picture shows through the depth overlay
 const OVERLAY_OPACITY = 0.5
+const COMPACT_RETRY_MS = 5000
 
 // web_video_server streams multipart MJPEG, which an <img> in a WebView renders natively
-export function MjpegView({ url, overlayUrl, onTap, colorize, compact, fit = 'contain' }: Props) {
-  const [failed, setFailed] = useState(false)
+export function MjpegView({ url, overlayUrl, onOverlayError, onTap, compact, fit = 'contain', reloadKey }: Props) {
   const [attempt, setAttempt] = useState(0)
+  const stream = `${url}#${overlayUrl ?? ''}#${reloadKey ?? ''}#${attempt}`
+  // a failure belongs to the stream that failed, not to whatever this view shows next
+  const [failedStream, setFailedStream] = useState<string | null>(null)
+  const failed = failedStream === stream
 
-  const filtered = colorize === 'depth' || overlayUrl
+  // a small tile has no Retry button: it tries again on its own
+  useEffect(() => {
+    if (!failed || !compact) return
+    const timer = setTimeout(() => setAttempt((n) => n + 1), COMPACT_RETRY_MS)
+    return () => clearTimeout(timer)
+  }, [failed, compact])
+
   // the overlay is scaled exactly as the picture is: both robots' depth and colour
   // streams share one frame size, but the two cameras sit a little apart, so near
   // the edges the colors can be a few centimetres off
-  const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body{margin:0;height:100%;background:#050608;overflow:hidden}body{display:flex;align-items:center;justify-content:center}
+  const html = useMemo(
+    () => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;background:${colorTokens.video};overflow:hidden}
 #w{position:relative;width:100vw;height:100vh;line-height:0}#v,#d{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:${fit}}
 #d{opacity:${OVERLAY_OPACITY};filter:url(#depth);pointer-events:none}</style>
-</head><body>${filtered ? DEPTH_FILTER : ''}<div id="w"><img id="v" src="${url}"${colorize === 'depth' ? ' style="filter:url(#depth)"' : ''}>${
-    overlayUrl ? `<img id="d" src="${overlayUrl}">` : ''
-  }</div>
+</head><body>${overlayUrl ? DEPTH_FILTER : ''}<div id="w"><img id="v" src="${url}">${overlayUrl ? `<img id="d" src="${overlayUrl}">` : ''}</div>
 <script>
-var v=document.getElementById('v');
-function shown(){var r=v.getBoundingClientRect(),iw=v.naturalWidth,ih=v.naturalHeight;if(!iw||!ih)return r;var k=Math.min(r.width/iw,r.height/ih),w=iw*k,h=ih*k;return{left:r.left+(r.width-w)/2,top:r.top+(r.height-h)/2,width:w,height:h}}
-v.addEventListener('click',function(e){var r=shown(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;if(x<0||x>1||y<0||y>1)return;window.ReactNativeWebView.postMessage(JSON.stringify({x:x,y:y}))});
-v.onerror=function(){window.ReactNativeWebView.postMessage(JSON.stringify({error:true}))};
-</script></body></html>`
+var v=document.getElementById('v'),d=document.getElementById('d');
+function post(m){window.ReactNativeWebView.postMessage(JSON.stringify(m))}
+function shown(){var r=v.getBoundingClientRect(),iw=v.naturalWidth,ih=v.naturalHeight;if(!iw||!ih)return r;var k=(${fit === 'cover' ? 'Math.max' : 'Math.min'})(r.width/iw,r.height/ih),w=iw*k,h=ih*k;return{left:r.left+(r.width-w)/2,top:r.top+(r.height-h)/2,width:w,height:h}}
+v.addEventListener('click',function(e){var r=shown(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;if(x<0||x>1||y<0||y>1)return;post({x:x,y:y})});
+v.onerror=function(){post({error:true})};
+if(d)d.onerror=function(){post({overlayError:true})};
+</script></body></html>`,
+    [url, overlayUrl, fit]
+  )
 
   const onMessage = (event: WebViewMessageEvent) => {
-    let data: { x?: number; y?: number; error?: boolean }
+    let data: { x?: number; y?: number; error?: boolean; overlayError?: boolean }
     try {
       data = JSON.parse(event.nativeEvent.data)
     } catch {
       return
     }
-    if (data.error) setFailed(true)
+    if (data.error) setFailedStream(stream)
+    else if (data.overlayError) onOverlayError?.()
     else if (onTap && data.x !== undefined && data.y !== undefined) onTap(data.x, data.y)
   }
 
@@ -79,13 +96,7 @@ v.onerror=function(){window.ReactNativeWebView.postMessage(JSON.stringify({error
           No video from the robot
         </Text>
         {compact ? null : (
-          <Button
-            size="sm"
-            onPress={() => {
-              setFailed(false)
-              setAttempt((n) => n + 1)
-            }}
-          >
+          <Button size="sm" onPress={() => setAttempt((n) => n + 1)}>
             Retry
           </Button>
         )}
@@ -96,7 +107,7 @@ v.onerror=function(){window.ReactNativeWebView.postMessage(JSON.stringify({error
   return (
     <View flex={1} bg="video">
       <WebView
-        key={`${url}#${overlayUrl ?? ''}#${attempt}`}
+        key={stream}
         source={{ html }}
         originWhitelist={['*']}
         mixedContentMode="always"

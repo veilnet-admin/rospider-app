@@ -1,4 +1,8 @@
-import { Text, View } from 'tamagui'
+import { Text, View, XStack } from 'tamagui'
+
+import { colorTokens } from '@/theme/palettes'
+
+import { StopIcon } from './icons'
 
 type Props = {
   label: string
@@ -53,5 +57,42 @@ export function SecondaryButton({ label, onPress, flex, size = 'lg', disabled }:
         {label}
       </Text>
     </View>
+  )
+}
+
+type StopProps = {
+  // read out in full, e.g. "Stop Spider"
+  a11yLabel: string
+  onPress: () => void
+  label?: string
+  size?: 'md' | 'lg'
+  // a solid button for the bar above the controls; an outline one inside a card
+  variant?: 'solid' | 'outline'
+}
+
+// STOP, wherever it appears: never disabled, so it always reaches the robot or waits for it
+export function StopButton({ a11yLabel, onPress, label = 'STOP', size = 'lg', variant = 'solid' }: StopProps) {
+  const solid = variant === 'solid'
+  return (
+    <XStack
+      h={size === 'lg' ? 52 : 48}
+      items="center"
+      justify="center"
+      gap="2.5"
+      px="5"
+      rounded="xl"
+      bg={solid ? 'stop-700' : 'transparent'}
+      borderWidth={solid ? 0 : 1.5}
+      borderColor="stop-500"
+      scale="press:0.97"
+      role="button"
+      aria-label={a11yLabel}
+      onPress={onPress}
+    >
+      {solid ? <StopIcon color={colorTokens.white} /> : null}
+      <Text fontSize="base" fontWeight="700" letterSpacing={1} color={solid ? 'white' : 'stop-500'}>
+        {label}
+      </Text>
+    </XStack>
   )
 }

@@ -5,9 +5,19 @@ import { RobotGlyph } from '@/components/icons'
 import { usePalette } from '@/hooks/usePalette'
 import type { FormErrors, RobotForm } from '@/ros/fleetStore'
 import { PROFILES, ROBOT_TYPES, type RobotType } from '@/ros/profiles'
+import { colorTokens } from '@/theme/palettes'
 
 // The robot's type, name, address and ports, as the add card and a card's edit
 // view show them. The type picker fills the card's top half; the fields sit below.
+
+// a robot is named after its type until its name is changed
+export const typeName = (type: RobotType) => PROFILES[type].label.split(' ')[0]
+
+export const changeType = (form: RobotForm, type: RobotType): RobotForm => ({
+  ...form,
+  type,
+  name: !form.name || form.name === typeName(form.type) ? typeName(type) : form.name,
+})
 
 export function TypePicker({ value, onChange }: { value: RobotType; onChange: (type: RobotType) => void }) {
   const { ink } = usePalette()
@@ -32,7 +42,7 @@ export function TypePicker({ value, onChange }: { value: RobotType; onChange: (t
             aria-label={profile.label}
             onPress={() => onChange(type)}
           >
-            <RobotGlyph body={profile.body} size={64} color={selected ? '#ffffff' : ink} strokeWidth={1.9} />
+            <RobotGlyph body={profile.body} size={64} color={selected ? colorTokens.white : ink} strokeWidth={1.9} />
             <Text fontSize="base" fontWeight="600" text="center" color={selected ? 'white' : 'color'}>
               {profile.label}
             </Text>
@@ -55,7 +65,6 @@ export function RobotFields({
   errors: FormErrors
   onChange: (patch: Partial<RobotForm>) => void
 }) {
-  const { accent } = usePalette()
   const [portsOpen, setPortsOpen] = useState(false)
   const portError = errors.bridgePort ?? errors.videoPort
   return (
@@ -98,8 +107,8 @@ export function RobotFields({
           <Text flex={1} fontFamily="mono" fontSize="xs" opacity={0.7}>
             rosbridge {form.bridgePort} · video {form.videoPort}
           </Text>
-          <View h={40} px="2" justify="center" rounded="md" role="button" aria-label="Edit ports" onPress={() => setPortsOpen(true)}>
-            <Text fontSize="sm" fontWeight="600" style={{ color: accent }}>
+          <View h={44} px="2" justify="center" rounded="md" role="button" aria-label="Edit ports" onPress={() => setPortsOpen(true)}>
+            <Text fontSize="sm" fontWeight="600" color="accent-background">
               Edit ports
             </Text>
           </View>

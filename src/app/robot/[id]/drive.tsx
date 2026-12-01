@@ -14,7 +14,9 @@ import { RobotGlyph } from "@/components/icons";
 import { useArmControl } from "@/hooks/useArmControl";
 import type { Gait, Stance } from "@/ros/commands";
 import { useRobot, useSessionState } from "@/ros/FleetProvider";
-import { DriveShaper, type Command } from "@/motion/shaping";
+import type { SessionState } from "@/ros/session";
+import { colorTokens } from "@/theme/palettes";
+import { DriveShaper, ZERO, type Command } from "@/motion/shaping";
 
 type Speed = "slow" | "normal" | "fast";
 type Feed = "rgb" | "ir";
@@ -22,14 +24,16 @@ type Feed = "rgb" | "ir";
 type Controls = "walk" | "arm";
 
 const SPEED_SCALE: Record<Speed, number> = { slow: 0.25, normal: 0.5, fast: 1 };
-const ZERO: Command = { vx: 0, vy: 0, wz: 0 };
 
 // the control loop: about 15 times a second
 const TICK_MS = 66;
-// a walker's gait restarts on each new command: at most five a second
+// a walker's gait restarts on each new command: about four a second at most
 const WALK_MIN_INTERVAL_MS = 200;
 // a rover's ramp: m/s² and rad/s²
 const ROVER_ACCEL = { linear: 0.5, angular: 1.5 };
+
+// a mode is driving, STOP was pressed, or the link is failing: the sticks do nothing
+const blockedBy = (s: SessionState) => s.stopped || s.activeMode !== null || !s.linkOk || s.status !== "connected";
 
 const EDGE = 16;
 const MOVE_CARD_W = 228;
@@ -42,6 +46,8 @@ export default function Drive() {
   const state = useSessionState(session);
   const [feed, setFeed] = useState<Feed>("rgb");
   const [depth, setDepth] = useState(false);
+  // the depth stream failed to load: the switch says so until it is tried again
+  const [depthMissing, setDepthMissing] = useState(false);
   const [speed, setSpeed] = useState<Speed>("normal");
   const [gait, setGait] = useState<Gait>("tripod");
   const [stance, setStance] = useState<Stance>("middle");
@@ -49,8 +55,7 @@ export default function Drive() {
   const [controls, setControls] = useState<Controls>("walk");
 
   const stick = useRef({ x: 0, y: 0, turn: 0 });
-  // a mode is driving, STOP was pressed, or the link is failing: the sticks do nothing
-  const blocked = state.stopped || state.activeMode !== null || !state.linkOk || state.status !== "connected";
+  const blocked = blockedBy(state);
   const armMode = profile.arm && controls === "arm";
   const locked = blocked || armMode;
   const arm = useArmControl(session, armMode && !blocked, speed === "slow" ? "fine" : "normal");
@@ -62,10 +67,12 @@ export default function Drive() {
     session.halt();
     setControls(next);
   };
-  const live = useRef({ locked, scale: SPEED_SCALE[speed] });
+  // what the loop needs from this render; the session's own state it reads directly, so a
+  // STOP or a failing link locks the sticks on the very next tick
+  const live = useRef({ armMode, scale: SPEED_SCALE[speed] });
   useEffect(() => {
-    live.current = { locked, scale: SPEED_SCALE[speed] };
-  }, [locked, speed]);
+    live.current = { armMode, scale: SPEED_SCALE[speed] };
+  }, [armMode, speed]);
 
   // the drive loop: shapes the sticks into commands and sends them
   useEffect(() => {
@@ -73,16 +80,22 @@ export default function Drive() {
       profile.driveStyle === "stream"
         ? new DriveShaper({ limits: profile.limits, style: "stream", accel: ROVER_ACCEL })
         : new DriveShaper({ limits: profile.limits, style: "changes", minIntervalMs: WALK_MIN_INTERVAL_MS });
-    let last = Date.now();
+    let last = performance.now();
     let wasLocked = false;
+    let shown = ZERO;
+    const show = (cmd: Command) => {
+      if (cmd.vx === shown.vx && cmd.vy === shown.vy && cmd.wz === shown.wz) return;
+      shown = cmd;
+      setCommand(cmd);
+    };
     const timer = setInterval(() => {
-      const now = Date.now();
+      const now = performance.now();
       const dt = now - last;
       last = now;
-      if (live.current.locked) {
+      if (live.current.armMode || blockedBy(session.getState())) {
         if (!wasLocked) {
           shaper.reset();
-          setCommand(ZERO);
+          show(ZERO);
         }
         wasLocked = true;
         return;
@@ -90,9 +103,10 @@ export default function Drive() {
       wasLocked = false;
       const out = shaper.tick(stick.current, live.current.scale, dt);
       if (!out) return;
-      if (out.kind === "stop") robot.stopMotion();
-      else robot.drive(out.cmd.vx, out.cmd.vy, out.cmd.wz);
-      setCommand(shaper.current);
+      const sent = out.kind === "stop" ? robot.stopMotion() : robot.drive(out.cmd.vx, out.cmd.vy, out.cmd.wz);
+      // a command that could not be sent is tried again on the next tick
+      if (!sent) shaper.reset();
+      show(shaper.current);
     }, TICK_MS);
     // leaving the screen must never leave the robot moving
     return () => {
@@ -114,7 +128,15 @@ export default function Drive() {
 
   return (
     <View flex={1} bg="video" overflow="hidden">
-      <MjpegView url={session.videoUrl(rgb ? profile.feeds.rgb : profile.feeds.ir)} overlayUrl={rgb && depth ? session.videoUrl(profile.feeds.depth) : undefined} />
+      <MjpegView
+        url={session.videoUrl(rgb ? profile.feeds.rgb : profile.feeds.ir)}
+        overlayUrl={rgb && depth ? session.videoUrl(profile.feeds.depth) : undefined}
+        onOverlayError={() => {
+          setDepth(false);
+          setDepthMissing(true);
+        }}
+        reloadKey={state.status}
+      />
 
       <YStack position="absolute" t={EDGE} l={EDGE} r={EDGE * 2 + LIDAR_W} gap="2.5" items="flex-start" pointerEvents="box-none">
         <XStack flexWrap="wrap" gap="2.5" pointerEvents="box-none">
@@ -162,7 +184,15 @@ export default function Drive() {
               />
             </>
           ) : null}
-          <DepthSwitch on={depth} onChange={setDepth} disabled={!rgb} />
+          <DepthSwitch
+            on={depth}
+            missing={depthMissing}
+            onChange={(on) => {
+              setDepth(on);
+              setDepthMissing(false);
+            }}
+            disabled={!rgb}
+          />
         </XStack>
         <OtherCamera current={session} />
       </YStack>
@@ -188,7 +218,6 @@ export default function Drive() {
               ) : null}
             </XStack>
             <Joystick
-              overlay
               width={188}
               height={188}
               knob={64}
@@ -205,7 +234,6 @@ export default function Drive() {
           <Glass position="absolute" r={EDGE} b={EDGE} w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
             <PanelTitle>Turn</PanelTitle>
             <Joystick
-              overlay
               width={TURN_CARD_W - 32}
               height={88}
               knob={64}
@@ -221,7 +249,7 @@ export default function Drive() {
       )}
 
       <YStack position="absolute" b={EDGE} l={EDGE * 2 + MOVE_CARD_W} r={EDGE * 2 + TURN_CARD_W} items="center" gap="2" pointerEvents="box-none">
-        {armMode ? null : <StatusStrip command={command} />}
+        <StatusStrip command={command} showSpeeds={!armMode} />
         {profile.arm ? <ControlsSwitch value={controls} onChange={switchControls} body={profile.body} /> : null}
       </YStack>
     </View>
@@ -229,7 +257,7 @@ export default function Drive() {
 }
 
 // what the robot is doing: a mode driving it, a failing link, or the speeds it was sent
-function StatusStrip({ command }: { command: Command }) {
+function StatusStrip({ command, showSpeeds }: { command: Command; showSpeeds: boolean }) {
   const session = useRobot();
   const { activeMode, linkOk, status } = useSessionState(session);
 
@@ -258,6 +286,8 @@ function StatusStrip({ command }: { command: Command }) {
       </XStack>
     );
   }
+
+  if (!showSpeeds) return null;
 
   return (
     <XStack theme="dark" items="center" gap="3.5" h={40} px="3.5" rounded="lg" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
@@ -305,7 +335,7 @@ function ControlsSwitch({ value, onChange, body }: { value: Controls; onChange: 
             aria-checked={selected}
             onPress={() => onChange(o.value)}
           >
-            {o.value === "walk" ? <RobotGlyph body={body} size={22} color="#f7f8fa" strokeWidth={3} /> : <ArmGlyph />}
+            {o.value === "walk" ? <RobotGlyph body={body} size={22} color={colorTokens["surface-50"]} strokeWidth={3} /> : <ArmGlyph />}
             <Text fontSize="base" fontWeight="600" color="white">
               {o.label}
             </Text>
@@ -318,7 +348,7 @@ function ControlsSwitch({ value, onChange, body }: { value: Controls; onChange: 
 
 function ArmGlyph() {
   return (
-    <Svg width={22} height={22} viewBox="0 0 24 24" fill="none" stroke="#f7f8fa" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+    <Svg width={22} height={22} viewBox="0 0 24 24" fill="none" stroke={colorTokens["surface-50"]} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
       <Path d="M3 20h8M7 20v-5l6-6 4 2M17 11l3-3M17 11l3 3" />
       <Circle cx={7} cy={15} r={1.8} />
       <Circle cx={13} cy={9} r={1.8} />

@@ -104,3 +104,27 @@ describe('DriveShaper, changes style (walker)', () => {
     expect(shaper.tick({ x: 0, y: 1, turn: 0 }, 1, 50)?.kind).toBe('drive')
   })
 })
+
+describe('DriveShaper, bad clocks', () => {
+  it('never runs a ramp backwards or skips it when the clock jumps', () => {
+    const shaper = new DriveShaper({ limits, style: 'stream', accel: { linear: 0.5, angular: 1.5 } })
+    const back = shaper.tick({ x: 0, y: 1, turn: 0 }, 1, -500)
+    expect(back === null || (back.kind === 'drive' && back.cmd.vx >= 0)).toBe(true)
+    const leap = shaper.tick({ x: 0, y: 1, turn: 0 }, 1, 5000)
+    expect(leap?.kind).toBe('drive')
+    if (leap?.kind !== 'drive') return
+    // at most one long tick's worth of ramp
+    expect(leap.cmd.vx).toBeLessThanOrEqual(0.5 * 0.2 + 1e-9)
+  })
+})
+
+describe('DriveShaper, walker at lower speeds', () => {
+  it('keeps four steps at every speed: a half push walks even at Slow', () => {
+    const shaper = new DriveShaper({ limits, style: 'changes', minIntervalMs: 200 })
+    const out = shaper.tick({ x: 0, y: 0.5, turn: 0 }, 0.25, 50)
+    expect(out?.kind).toBe('drive')
+    if (out?.kind !== 'drive') return
+    expect(out.cmd.vx).toBeGreaterThan(0)
+    expect(out.cmd.vx).toBeLessThan(0.2 * 0.25)
+  })
+})

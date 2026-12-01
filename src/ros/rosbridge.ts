@@ -19,6 +19,15 @@ type PendingCall = {
 
 const RECONNECT_DELAY_MS = 1500
 
+// An unanswered bus-servo read hangs the robot's motor driver until it is rebooted.
+const FORBIDDEN_SERVICES = ['/ros_robot_controller/bus_servo/get_state']
+
+// What sessions, commands and the add checks need from a bridge; tests pass a fake.
+export type BridgeLike = Pick<
+  RosBridge,
+  'autoReconnect' | 'getStatus' | 'onStatus' | 'connect' | 'reconnect' | 'disconnect' | 'publish' | 'subscribe' | 'callService'
+>
+
 export class RosBridge {
   private ws: WebSocket | null = null
   private url = ''
@@ -33,10 +42,6 @@ export class RosBridge {
 
   getStatus() {
     return this.status
-  }
-
-  getUrl() {
-    return this.url
   }
 
   onStatus(listener: (status: BridgeStatus) => void) {
@@ -101,6 +106,10 @@ export class RosBridge {
   callService<T = any>(service: string, args: object = {}, timeoutMs = 5000): Promise<T> {
     const id = this.id('call')
     return new Promise<T>((resolve, reject) => {
+      if (FORBIDDEN_SERVICES.includes(service)) {
+        reject(new Error(`${service} is never called: it can hang the robot's motor driver`))
+        return
+      }
       if (this.status !== 'connected') {
         reject(new Error(`Not connected, cannot call ${service}`))
         return

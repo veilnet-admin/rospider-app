@@ -1,5 +1,5 @@
-import type { BridgeStatus } from '../rosbridge'
-import { RobotSession, type BridgeLike } from '../session'
+import type { BridgeLike, BridgeStatus } from '../rosbridge'
+import { RobotSession } from '../session'
 import type { RobotEntry } from '../fleetStore'
 import { PROFILES } from '../profiles'
 
@@ -108,6 +108,7 @@ describe('RobotSession', () => {
     const { bridge, session } = make(rover)
     session.start()
     bridge.setStatus('connected')
+    bridge.published = []
     session.stop()
     expect(bridge.published.map((p) => p.topic)).toEqual(['/cmd_vel'])
   })
@@ -122,6 +123,7 @@ describe('RobotSession', () => {
     bridge.calls = []
     jest.advanceTimersByTime(4000)
     expect(bridge.calls.filter((c) => c === '/lidar_app/heartbeat')).toHaveLength(2)
+    expect(bridge.calls).not.toContain('/lidar_app/exit')
     session.stop()
     expect(bridge.calls).toContain('/lidar_app/exit')
     expect(session.getState().activeMode).toBeNull()
@@ -131,6 +133,7 @@ describe('RobotSession', () => {
     const { bridge, session } = make(rover)
     session.start()
     bridge.setStatus('connected')
+    bridge.published = []
     session.dispose()
     expect(bridge.published.map((p) => p.topic)).toEqual(['/cmd_vel'])
     expect(bridge.status).toBe('idle')
@@ -145,4 +148,137 @@ describe('RobotSession', () => {
       'http://192.168.4.186:8080/stream?topic=/depth_cam/rgb0/image_raw&width=320&height=200&quality=40'
     )
   })
+
+  it('beats at once when a mode is entered, then every 2 s', async () => {
+    const { bridge, session } = make(rover)
+    session.start()
+    bridge.setStatus('connected')
+    await session.enterMode(lidarOf(rover))
+    expect(bridge.calls.filter((c) => c === '/lidar_app/heartbeat')).toHaveLength(1)
+  })
+
+  it('undoes a mode whose start was overtaken by STOP', async () => {
+    const { bridge, session } = make(rover)
+    let enter!: () => void
+    bridge.answer = (service) =>
+      service === '/lidar_app/enter' ? new Promise((resolve) => (enter = () => resolve({}))) : Promise.resolve({})
+    session.start()
+    bridge.setStatus('connected')
+    const starting = session.enterMode(lidarOf(rover))
+    session.stop()
+    enter()
+    await expect(starting).rejects.toThrow(/stopped/i)
+    expect(session.getState().activeMode).toBeNull()
+    expect(bridge.calls).toContain('/lidar_app/exit')
+    bridge.calls = []
+    jest.advanceTimersByTime(6000)
+    expect(bridge.calls).not.toContain('/lidar_app/heartbeat')
+  })
+
+  it('refuses to start a mode while stopped', async () => {
+    const { bridge, session } = make(rover)
+    session.start()
+    bridge.setStatus('connected')
+    session.stop()
+    await expect(session.enterMode(lidarOf(rover))).rejects.toThrow(/stopped/i)
+    expect(bridge.calls).not.toContain('/lidar_app/enter')
+  })
+
+  it('tells a robot to stop when its link comes back, since it may still be moving', async () => {
+    const { bridge, session } = make(rover)
+    session.start()
+    bridge.setStatus('connected')
+    await flush()
+    bridge.setStatus('disconnected')
+    bridge.published = []
+    bridge.setStatus('connected')
+    expect(bridge.published.map((p) => p.topic)).toContain('/cmd_vel')
+  })
+
+  it('sends a STOP pressed while offline once the link is back', () => {
+    const { bridge, session } = make(spider)
+    session.start()
+    bridge.setStatus('disconnected')
+    session.stop()
+    bridge.published = []
+    bridge.setStatus('connected')
+    expect(bridge.published.map((p) => p.topic)).toEqual(expect.arrayContaining(['/controller/traveling', '/controller/run_actionset']))
+  })
+
+  it('drops a mode the robot ended on its own during a long outage', async () => {
+    const { bridge, session } = make(rover)
+    session.start()
+    bridge.setStatus('connected')
+    await session.enterMode(lidarOf(rover))
+    bridge.setStatus('disconnected')
+    jest.advanceTimersByTime(6000)
+    bridge.calls = []
+    bridge.setStatus('connected')
+    expect(session.getState().activeMode).toBeNull()
+    expect(bridge.calls).toContain('/lidar_app/exit')
+  })
+
+  it('keeps a mode across a short blip, beating at once on reconnect', async () => {
+    const { bridge, session } = make(rover)
+    session.start()
+    bridge.setStatus('connected')
+    await session.enterMode(lidarOf(rover))
+    bridge.setStatus('disconnected')
+    jest.advanceTimersByTime(1500)
+    bridge.calls = []
+    bridge.setStatus('connected')
+    expect(session.getState().activeMode?.id).toBe('lidar')
+    expect(bridge.calls).toContain('/lidar_app/heartbeat')
+  })
+
+  it('leaves a running mode alone when a screen halts manual motion', async () => {
+    const { bridge, session } = make(spider)
+    session.start()
+    bridge.setStatus('connected')
+    await session.enterMode(PROFILES.spider.modes.find((m) => m.id === 'line')!)
+    bridge.published = []
+    session.halt()
+    expect(bridge.published).toEqual([])
+  })
+
+  it('ends modes and motion when the app goes to the background, without locking', async () => {
+    const { bridge, session } = make(spider)
+    session.start()
+    bridge.setStatus('connected')
+    await session.enterMode(PROFILES.spider.modes.find((m) => m.id === 'line')!)
+    bridge.published = []
+    session.pause()
+    expect(bridge.calls).toContain('/line_following/exit')
+    expect(bridge.published.map((p) => p.topic)).toEqual(expect.arrayContaining(['/controller/traveling', '/controller/run_actionset']))
+    expect(session.getState()).toMatchObject({ activeMode: null, stopped: false })
+  })
+
+  it('stops a Spider fully when disposed: gait, action group and mode', async () => {
+    const { bridge, session } = make(spider)
+    session.start()
+    bridge.setStatus('connected')
+    await session.enterMode(PROFILES.spider.modes.find((m) => m.id === 'line')!)
+    bridge.published = []
+    session.dispose()
+    expect(bridge.published.map((p) => p.topic)).toEqual(expect.arrayContaining(['/controller/traveling', '/controller/run_actionset']))
+    expect(bridge.calls).toContain('/line_following/exit')
+  })
+
+  it('does not count a probe cut off by the socket closing as a miss', async () => {
+    const { bridge, session } = make(rover)
+    const pending: ((e: Error) => void)[] = []
+    bridge.answer = (service) =>
+      service === '/rosapi/get_time' ? new Promise((_, reject) => pending.push(reject)) : Promise.resolve({})
+    session.start()
+    bridge.setStatus('connected')
+    pending.shift()!(new Error('timed out'))
+    await flush()
+    jest.advanceTimersByTime(3000)
+    bridge.setStatus('disconnected')
+    pending.shift()!(new Error('Connection closed'))
+    await flush()
+    expect(bridge.reconnects).toBe(0)
+  })
 })
+
+const lidarOf = (entry: RobotEntry) => PROFILES[entry.type].modes.find((m) => m.id === 'lidar')!

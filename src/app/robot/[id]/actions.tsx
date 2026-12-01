@@ -1,3 +1,4 @@
+import { Redirect } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator } from "react-native";
 import { ScrollView, Text, View, XStack, YStack } from "tamagui";
@@ -5,6 +6,7 @@ import { ScrollView, Text, View, XStack, YStack } from "tamagui";
 import { InfoIcon, PlayIcon, SquareStopIcon } from "@/components/icons";
 import { Muted, PanelTitle } from "@/components/Panel";
 import { usePalette } from "@/hooks/usePalette";
+import { robotHref } from "@/navigation";
 import { useRobot, useSessionState } from "@/ros/FleetProvider";
 
 type Action = { id: string; name: string };
@@ -61,8 +63,10 @@ function rows<T>(items: T[], size: number): (T | null)[][] {
 
 export default function Actions() {
   const session = useRobot();
-  const { robot } = session;
-  const { stopped, stops } = useSessionState(session);
+  const { robot, profile } = session;
+  const { stopped, stops, activeMode, status, linkOk } = useSessionState(session);
+  // an action group fights a mode for the servos, and cannot be sent without a link
+  const unavailable = stopped || activeMode !== null || status !== "connected" || !linkOk;
   // the action started, and the STOP count when it was: a later STOP ends it
   const [started, setStarted] = useState<{ action: Action; stops: number } | null>(null);
   const startedAt = useRef(0);
@@ -80,14 +84,16 @@ export default function Actions() {
 
   const run = (action: Action) => {
     startedAt.current = now();
-    setStarted({ action, stops });
-    robot.runAction(action.id);
+    if (robot.runAction(action.id)) setStarted({ action, stops });
   };
 
   const stop = () => {
     robot.runAction("stop");
     setStarted(null);
   };
+
+  // only robots with action groups have this tab; a link straight here goes to Drive
+  if (!profile.actions) return <Redirect href={robotHref(session.entry.id)} />;
 
   return (
     <YStack flex={1} p="6" gap="5">
@@ -106,7 +112,7 @@ export default function Actions() {
                       key={action.id}
                       action={action}
                       active={running?.id === action.id}
-                      disabled={stopped}
+                      disabled={unavailable}
                       onPress={() => run(action)}
                     />
                   ) : (
@@ -143,6 +149,7 @@ function ActionTile({ action, active, disabled, onPress }: { action: Action; act
       opacity={disabled ? 0.5 : 1}
       scale="press:0.98"
       role="button"
+      aria-disabled={disabled}
       aria-label={active ? `${action.name}, running` : `Run ${action.name}`}
       onPress={disabled ? undefined : onPress}
     >
@@ -157,7 +164,7 @@ function ActionTile({ action, active, disabled, onPress }: { action: Action; act
         ) : null}
       </YStack>
       {active ? (
-        <View theme="accent" w={44} h={44} rounded="full" items="center" justify="center" bg="background">
+        <View w={44} h={44} rounded="full" items="center" justify="center" bg="accent-background">
           <ActivityIndicator color="#ffffff" />
         </View>
       ) : (

@@ -1,6 +1,6 @@
-import { createRobot } from './commands'
 import { PROFILES, detectType, type RobotType } from './profiles'
-import type { BridgeLike } from './session'
+import type { BridgeLike } from './rosbridge'
+import { bridgeUrl } from './session'
 
 // The add-robot card's checks: a short-lived link to the robot, its video
 // server, and whether its topics match the type picked.
@@ -33,9 +33,10 @@ async function checkVideo(target: Target, fetchFn: typeof fetch): Promise<Check>
   const timer = setTimeout(() => controller.abort(), VIDEO_TIMEOUT_MS)
   try {
     const res = await fetchFn(`http://${target.host}:${target.videoPort}/`, { signal: controller.signal })
-    const html = await res.text()
-    const feeds = html.split('stream?topic=').length - 1
-    return { ok: true, detail: `${feeds} feeds` }
+    if (!res.ok) return { ok: false, detail: 'Not a video server' }
+    // web_video_server's index page links each camera topic it can stream
+    const feeds = (await res.text()).split('stream?topic=').length - 1
+    return feeds > 0 ? { ok: true, detail: `${feeds} feeds` } : { ok: false, detail: 'No camera feeds' }
   } catch {
     return { ok: false, detail: 'Not reachable' }
   } finally {
@@ -47,13 +48,13 @@ export async function probeRobot(target: Target, makeBridge: () => BridgeLike, f
   const bridge = makeBridge()
   bridge.autoReconnect = false
   const connected = waitConnected(bridge)
-  bridge.connect(`ws://${target.host}:${target.bridgePort}`)
+  bridge.connect(bridgeUrl(target))
   const [linked, video] = await Promise.all([connected, checkVideo(target, fetchFn)])
 
   let type: Check = { ok: false, detail: 'Not checked' }
   if (linked) {
     try {
-      const { topics } = await createRobot(bridge, PROFILES[target.type]).topics()
+      const { topics } = await bridge.callService<{ topics: string[] }>('/rosapi/topics')
       const seen = detectType(topics)
       type = seen === target.type ? { ok: true, detail: PROFILES[seen].label } : { ok: false, detail: `Looks like a ${PROFILES[seen].label}` }
     } catch {

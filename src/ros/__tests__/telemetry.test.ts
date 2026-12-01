@@ -1,4 +1,4 @@
-import { BATTERY_WARN_MV, batteryReading, nearestObstacle } from '../telemetry'
+import { BATTERY_WARN_MV, batteryReading, nearestObstacle, scanPoints } from '../telemetry'
 
 describe('batteryReading', () => {
   it('shows volts to one decimal', () => {
@@ -38,5 +38,17 @@ describe('nearestObstacle', () => {
   it('has nothing to say without a scan', () => {
     expect(nearestObstacle(null)).toBeNull()
     expect(nearestObstacle(scan([null, null]))).toBeNull()
+  })
+})
+
+describe('scanPoints', () => {
+  it('places returns around the robot, ahead up and left to the left, within the range asked', () => {
+    const scan = { angle_min: 0, angle_increment: Math.PI / 2, range_min: 0.05, range_max: 12, ranges: [1, 2, null, 5] }
+    const points = scanPoints(scan, 3)
+    expect(points).toHaveLength(2)
+    expect(points[0].x).toBeCloseTo(0)
+    expect(points[0].y).toBeCloseTo(1)
+    expect(points[1].x).toBeCloseTo(-2)
+    expect(points[1].y).toBeCloseTo(0)
   })
 })

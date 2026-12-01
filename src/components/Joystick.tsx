@@ -1,9 +1,6 @@
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated'
-import Svg, { Path } from 'react-native-svg'
 import { View } from 'tamagui'
-
-import { usePalette } from '@/hooks/usePalette'
 
 type Props = {
   width: number
@@ -11,30 +8,22 @@ type Props = {
   knob: number
   // 'x' locks the knob to a horizontal track, 'y' to a vertical one
   axis: 'both' | 'x' | 'y'
-  // 'square' clamps each axis on its own, for a rectangular pad
-  shape?: 'round' | 'square'
   label: string
   disabled?: boolean
-  // see-through base, for a stick floating over the camera
-  overlay?: boolean
   // x right-positive, y up-positive, each in [-1, 1]
   onMove: (x: number, y: number) => void
 }
 
-export function Joystick({ width, height, knob, axis, shape = 'round', label, disabled, overlay, onMove }: Props) {
-  const { ink } = usePalette()
+// a stick floating over the camera: the knob follows the finger and springs back on release
+export function Joystick({ width, height, knob, axis, label, disabled, onMove }: Props) {
   const tx = useSharedValue(0)
   const ty = useSharedValue(0)
   const reach = axis === 'y' ? 0 : (width - knob) / 2
   const reachY = axis === 'x' ? 0 : (height - knob) / 2
-
   const move = (px: number, py: number) => {
     let dx = axis === 'y' ? 0 : px - width / 2
     let dy = axis === 'x' ? 0 : py - height / 2
-    if (axis === 'both' && shape === 'square') {
-      dx = Math.max(-reach, Math.min(reach, dx))
-      dy = Math.max(-reachY, Math.min(reachY, dy))
-    } else if (axis === 'both') {
+    if (axis === 'both') {
       const distance = Math.hypot(dx, dy)
       if (distance > reach) {
         dx = (dx / distance) * reach
@@ -48,13 +37,12 @@ export function Joystick({ width, height, knob, axis, shape = 'round', label, di
     ty.set(dy)
     onMove(reach ? dx / reach : 0, reachY ? -dy / reachY : 0)
   }
-
   const release = () => {
     tx.set(withSpring(0))
     ty.set(withSpring(0))
     onMove(0, 0)
   }
-
+  // the React Compiler keeps this gesture until its inputs change
   const pan = Gesture.Pan()
     .runOnJS(true)
     .enabled(!disabled)
@@ -73,33 +61,18 @@ export function Joystick({ width, height, knob, axis, shape = 'round', label, di
       <View
         w={width}
         h={height}
-        rounded={shape === 'square' ? '2xl' : 'full'}
-        bg={overlay ? 'rgba(0, 0, 0, 0.35)' : 'color-1'}
-        borderWidth={overlay ? 1 : 2}
-        borderColor={overlay ? 'rgba(255, 255, 255, 0.16)' : 'border-color'}
+        rounded="full"
+        bg="rgba(0, 0, 0, 0.35)"
+        borderWidth={1}
+        borderColor="rgba(255, 255, 255, 0.16)"
         items="center"
         justify="center"
         opacity={disabled ? 0.4 : 1}
         role="slider"
         aria-label={label}
+        aria-disabled={disabled}
       >
-        {shape === 'square' ? (
-          <>
-            <View position="absolute" w={1} h={height - 24} bg="border-color" />
-            <View position="absolute" h={1} w={width - 24} bg="border-color" />
-            <Svg style={{ position: 'absolute' }} width={width} height={height} pointerEvents="none">
-              <Path
-                d={`M${width / 2 - 8} 22 L${width / 2} 14 L${width / 2 + 8} 22 M${width / 2 - 8} ${height - 22} L${width / 2} ${height - 14} L${width / 2 + 8} ${height - 22} M22 ${height / 2 - 8} L14 ${height / 2} L22 ${height / 2 + 8} M${width - 22} ${height / 2 - 8} L${width - 14} ${height / 2} L${width - 22} ${height / 2 + 8}`}
-                stroke={ink}
-                strokeOpacity={0.55}
-                strokeWidth={2.2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                fill="none"
-              />
-            </Svg>
-          </>
-        ) : axis === 'both' ? (
+        {axis === 'both' ? (
           <>
             <View position="absolute" w={1} h={height - 24} bg="border-color" />
             <View position="absolute" h={1} w={width - 24} bg="border-color" />

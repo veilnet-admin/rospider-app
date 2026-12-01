@@ -1,14 +1,15 @@
+import { useIsFocused } from "expo-router";
 import { useRef, useState } from "react";
 import { ScrollView, useWindowDimensions } from "react-native";
 import { Text, View, XStack, YStack } from "tamagui";
 
+import { StopButton } from "@/components/Buttons";
 import { AddCard } from "@/components/fleet/AddCard";
 import { FleetCard } from "@/components/fleet/FleetCard";
-import { FleetIcon, PlusIcon, StopIcon } from "@/components/icons";
+import { FleetIcon, PlusIcon } from "@/components/icons";
 import { Muted } from "@/components/Panel";
 import { usePalette } from "@/hooks/usePalette";
-import { useFleet, useRobots } from "@/ros/FleetProvider";
-import { useAllSessionStates } from "@/hooks/useAllSessionStates";
+import { useFleet, useOnlineCount, useRobots } from "@/ros/FleetProvider";
 
 const PAD = 24;
 const GAP = 20;
@@ -17,7 +18,9 @@ const CARD_MAX = 440;
 export default function FleetScreen() {
   const fleet = useFleet();
   const robots = useRobots();
-  const states = useAllSessionStates();
+  const online = useOnlineCount();
+  // the fleet screen stays mounted under a robot's screens: its cameras stop while hidden
+  const focused = useIsFocused();
   const { accent, ink } = usePalette();
   const { width } = useWindowDimensions();
   const [adding, setAdding] = useState(false);
@@ -25,7 +28,6 @@ export default function FleetScreen() {
 
   // a little of the next card always shows, so the row reads as scrollable
   const cardWidth = Math.min(CARD_MAX, Math.floor((width - PAD * 2 - GAP * 2) / 2.6));
-  const online = states.filter((s) => s.status === "connected").length;
   const empty = robots.length === 0;
   const summary = empty ? "No robots yet" : `${robots.length} ${robots.length === 1 ? "robot" : "robots"} · ${online} online`;
 
@@ -53,24 +55,7 @@ export default function FleetScreen() {
             </Text>
           </XStack>
         ) : null}
-        <XStack
-          h={52}
-          items="center"
-          gap="2.5"
-          px="5"
-          rounded="xl"
-          bg="stop-700"
-          opacity={online > 0 ? 1 : 0.5}
-          scale="press:0.97"
-          role="button"
-          aria-label="Stop every connected robot"
-          onPress={() => fleet.stopAll()}
-        >
-          <StopIcon color="#ffffff" />
-          <Text fontSize="base" fontWeight="700" letterSpacing={1} color="white">
-            STOP ALL
-          </Text>
-        </XStack>
+        <StopButton label="STOP ALL" a11yLabel="Stop every robot" onPress={() => fleet.stopAll()} />
       </XStack>
 
       <ScrollView
@@ -81,10 +66,11 @@ export default function FleetScreen() {
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ padding: PAD, gap: GAP, flexGrow: 1, justifyContent: empty ? "center" : "flex-start" }}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         {robots.map((entry) => (
           <View key={entry.id} w={cardWidth}>
-            <FleetCard entry={entry} />
+            <FleetCard entry={entry} live={focused} />
           </View>
         ))}
         <View w={cardWidth}>

@@ -1,37 +1,38 @@
-import { router, usePathname, type Href } from 'expo-router'
-import { useState } from 'react'
+import { router, usePathname } from 'expo-router'
 import { Text, View, XStack, YStack } from 'tamagui'
 
 import { usePalette } from '@/hooks/usePalette'
-import { useFleet, useRobot, useRobots, useSessionState } from '@/ros/FleetProvider'
-import { PROFILES } from '@/ros/profiles'
+import { backToFleet, robotHref, switchRobot, type RobotTab } from '@/navigation'
+import { useRobot, useRobots, useSession, useSessionState } from '@/ros/FleetProvider'
 import type { RobotSession } from '@/ros/session'
 import { batteryReading } from '@/ros/telemetry'
 
-import { BackIcon, BatteryIcon, CaretIcon, RobotGlyph, StopIcon } from './icons'
+import { StopButton } from './Buttons'
+import { BackIcon, BatteryIcon, CaretIcon, RobotGlyph } from './icons'
 import { Mono } from './Panel'
 
-type Tab = 'drive' | 'actions' | 'modes' | 'sensors'
+const TAB_LABEL: Record<RobotTab, string> = { drive: 'Drive', actions: 'Actions', modes: 'Modes', sensors: 'Sensors' }
 
-const TAB_LABEL: Record<Tab, string> = { drive: 'Drive', actions: 'Actions', modes: 'Modes', sensors: 'Sensors' }
-
-export const robotHref = (id: string, tab: Tab = 'drive') => `/robot/${id}/${tab}` as Href
-
-export function RobotTopBar() {
+// the bar above a robot's screens; the robot switcher it opens is drawn by the layout,
+// over the whole screen, since Android gives a view no touches outside its parent
+export function RobotTopBar({ switching, onSwitch }: { switching: boolean; onSwitch: (open: boolean) => void }) {
   const session = useRobot()
   const state = useSessionState(session)
   const pathname = usePathname()
-  const { ink } = usePalette()
-  const [switching, setSwitching] = useState(false)
+  const { ink, warnInk } = usePalette()
   const { entry, profile } = session
-  const tabs: Tab[] = profile.actions ? ['drive', 'actions', 'modes', 'sensors'] : ['drive', 'modes', 'sensors']
+  const tabs: RobotTab[] = profile.actions ? ['drive', 'actions', 'modes', 'sensors'] : ['drive', 'modes', 'sensors']
   const online = state.status === 'connected'
   const battery = batteryReading(state.batteryMv)
+  const link = online ? (state.rtt !== null ? `${state.rtt} ms` : '…') : state.status === 'connecting' ? 'Connecting' : 'Reconnecting'
 
   return (
     <View z={10}>
       <XStack h={64} items="center" gap="3" pl="2" pr="3" bg="background" borderBottomWidth={1} borderColor="border-color">
-        <XStack h={48} items="center" gap="1.5" pl="2" pr="3" rounded="lg" role="button" aria-label="Back to the fleet" onPress={() => router.replace('/')}>
+        <XStack h={48} items="center" gap="1.5" pl="2" pr="3" rounded="lg" role="button" aria-label="Back to the fleet" onPress={() => {
+            session.halt()
+            backToFleet()
+          }}>
           <BackIcon color={ink} />
           <Text fontSize="base" fontWeight="600">
             Fleet
@@ -50,7 +51,7 @@ export function RobotTopBar() {
           role="button"
           aria-label={`Switch robot. Current: ${entry.name}`}
           aria-expanded={switching}
-          onPress={() => setSwitching((s) => !s)}
+          onPress={() => onSwitch(!switching)}
         >
           <RobotGlyph body={profile.body} size={28} color={ink} strokeWidth={2.8} />
           <YStack>
@@ -66,12 +67,10 @@ export function RobotTopBar() {
 
         <XStack gap="1" p="1" bg="color-2" borderWidth={1} borderColor="border-color" rounded="xl" role="tablist">
           {tabs.map((tab) => {
-            const href = robotHref(entry.id, tab)
-            const active = pathname === href
+            const active = pathname === `/robot/${entry.id}/${tab}`
             return (
               <View
                 key={tab}
-                theme={active ? 'accent' : undefined}
                 h={44}
                 minW={80}
                 px="4"
@@ -81,7 +80,7 @@ export function RobotTopBar() {
                 bg={active ? 'accent-background' : 'transparent'}
                 role="tab"
                 aria-selected={active}
-                onPress={() => router.replace(href)}
+                onPress={() => router.replace(robotHref(entry.id, tab))}
               >
                 <Text fontSize="sm" fontWeight={active ? '600' : '500'} color={active ? 'accent-color' : 'color'} opacity={active ? 1 : 0.8}>
                   {TAB_LABEL[tab]}
@@ -93,62 +92,82 @@ export function RobotTopBar() {
 
         <View flex={1} />
 
-        <XStack h={44} items="center" gap="2" px="3.5" rounded="full" borderWidth={1} borderColor="border-color" role="status" aria-label="Link">
+        <XStack h={44} items="center" gap="2" px="3.5" rounded="full" borderWidth={1} borderColor="border-color" role="status" aria-label={`Link ${link}`}>
           <View w={8} h={8} rounded="full" bg={online && state.linkOk ? 'ok-400' : online ? 'warn-400' : 'stop-500'} />
-          <Mono fontSize="sm">{online ? (state.rtt !== null ? `${state.rtt} ms` : '…') : state.status === 'connecting' ? 'Connecting' : 'Reconnecting'}</Mono>
+          <Mono fontSize="sm">{link}</Mono>
         </XStack>
 
-        <XStack h={44} items="center" gap="2" px="3.5" rounded="full" borderWidth={1} borderColor={battery.low ? 'warn-600' : 'border-color'} role="status" aria-label="Battery">
-          <BatteryIcon color={battery.low ? '#fbbf24' : ink} />
-          <Mono fontSize="sm" fontWeight={battery.low ? '600' : '400'} color={battery.low ? 'warn-400' : 'color'}>
+        <XStack
+          h={44}
+          items="center"
+          gap="2"
+          px="3.5"
+          rounded="full"
+          borderWidth={1}
+          borderColor={battery.low ? 'warn-600' : 'border-color'}
+          role="status"
+          aria-label={`Battery ${battery.label}${battery.low ? ', low' : ''}`}
+        >
+          <BatteryIcon color={battery.low ? warnInk : ink} />
+          <Mono fontSize="sm" fontWeight={battery.low ? '600' : '400'} style={battery.low ? { color: warnInk } : undefined}>
             {battery.label}
           </Mono>
         </XStack>
 
-        <XStack h={48} items="center" gap="2" px="5" rounded="xl" bg="stop-700" scale="press:0.97" role="button" aria-label={`Stop ${entry.name}`} onPress={() => session.stop()}>
-          <StopIcon color="#ffffff" />
-          <Text fontSize="base" fontWeight="700" letterSpacing={1} color="white">
-            STOP
-          </Text>
-        </XStack>
+        <StopButton a11yLabel={`Stop ${entry.name}`} onPress={() => session.stop()} />
       </XStack>
 
-      {switching ? <RobotSwitcher current={session} onClose={() => setSwitching(false)} /> : null}
     </View>
   )
 }
 
-function RobotSwitcher({ current, onClose }: { current: RobotSession; onClose: () => void }) {
-  const fleet = useFleet()
+// the robot switcher's menu over the whole screen; a tap anywhere else closes it
+export function RobotSwitcher({ current, onClose }: { current: RobotSession; onClose: () => void }) {
   const robots = useRobots()
   return (
+    <View position="absolute" t={0} l={0} r={0} b={0} z={20} onPress={onClose}>
     <YStack position="absolute" t={60} l={110} w={320} p="2" gap="1" rounded="xl" bg="color-2" borderWidth={1} borderColor="border-color" role="menu">
       {robots.map((entry) => (
         <SwitcherRow
           key={entry.id}
-          session={fleet.session(entry.id)}
+          id={entry.id}
           current={entry.id === current.entry.id}
           onPick={() => {
             onClose()
             if (entry.id !== current.entry.id) {
               current.halt()
-              router.replace(robotHref(entry.id))
+              switchRobot(entry.id)
             }
           }}
         />
       ))}
     </YStack>
+    </View>
   )
 }
 
-function SwitcherRow({ session, current, onPick }: { session: RobotSession | undefined; current: boolean; onPick: () => void }) {
+function SwitcherRow({ id, current, onPick }: { id: string; current: boolean; onPick: () => void }) {
+  const session = useSession(id)
   const state = useSessionState(session)
   const { ink } = usePalette()
   if (!session) return null
   const online = state.status === 'connected'
   return (
-    <XStack h={56} items="center" gap="3" px="3" rounded="lg" bg={current ? 'color-3' : 'transparent'} opacity={online || current ? 1 : 0.55} role="menuitem" onPress={online || current ? onPick : undefined}>
-      <RobotGlyph body={PROFILES[session.entry.type].body} size={26} color={ink} strokeWidth={2.8} />
+    <XStack
+      h={56}
+      items="center"
+      gap="3"
+      px="3"
+      rounded="lg"
+      bg={current ? 'color-3' : 'transparent'}
+      opacity={online || current ? 1 : 0.55}
+      role="menuitem"
+      aria-current={current ? 'true' : undefined}
+      aria-disabled={!online && !current}
+      aria-label={`${session.entry.name}, ${online ? 'online' : 'offline'}`}
+      onPress={online || current ? onPick : undefined}
+    >
+      <RobotGlyph body={session.profile.body} size={26} color={ink} strokeWidth={2.8} />
       <YStack flex={1}>
         <Text fontSize="base" fontWeight="600">
           {session.entry.name}

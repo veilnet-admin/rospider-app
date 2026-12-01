@@ -1,23 +1,11 @@
+import { createRobot, type Robot } from './commands'
 import type { RobotEntry } from './fleetStore'
 import { PROFILES, type ModeDef, type Profile } from './profiles'
-import { createRobot, type Robot } from './commands'
-import type { BridgeStatus } from './rosbridge'
+import type { BridgeLike, BridgeStatus } from './rosbridge'
 
 // One robot's live connection: its bridge, link health, battery, the mode it
 // is running and whether it has been stopped. Plain TypeScript so screens read it
 // with useSyncExternalStore and tests drive it with a fake bridge.
-
-export type BridgeLike = {
-  autoReconnect: boolean
-  getStatus(): BridgeStatus
-  onStatus(listener: (status: BridgeStatus) => void): () => void
-  connect(url: string): void
-  reconnect(): void
-  disconnect(): void
-  publish(topic: string, type: string, msg: object): boolean
-  subscribe(topic: string, type: string, handler: (msg: any) => void, throttleMs?: number): () => void
-  callService<T = any>(service: string, args?: object, timeoutMs?: number): Promise<T>
-}
 
 export type SessionState = {
   status: BridgeStatus
@@ -35,32 +23,67 @@ export type SessionState = {
   stops: number
 }
 
+export const INITIAL_STATE: SessionState = Object.freeze({
+  status: 'idle',
+  rtt: null,
+  linkOk: true,
+  batteryMv: null,
+  lastSeenAt: null,
+  activeMode: null,
+  stopped: false,
+  stops: 0,
+})
+
 // app modes exit on their own when they miss heartbeats for 5 s
 const HEARTBEAT_MS = 2000
+const MODE_TIMEOUT_MS = 5000
 // round-trip probe; two misses in a row means the link is dead
 const PING_MS = 3000
 const PING_TIMEOUT_MS = 2500
 const MISSES_BEFORE_RECONNECT = 2
 const BATTERY_THROTTLE_MS = 2000
 
+// the fleet cards, the add card and the other-camera window stream small and light
+export const SMALL_STREAM = { width: 320, quality: 40 }
+
+export const bridgeUrl = (target: { host: string; bridgePort: number }) => `ws://${target.host}:${target.bridgePort}`
+
+// a camera stream; `small` scales it to that width, keeping the camera's shape, at low quality
+export function streamUrl(
+  target: { host: string; videoPort: number },
+  topic: string,
+  camera: { width: number; height: number },
+  small?: { width: number; quality: number }
+) {
+  const base = `http://${target.host}:${target.videoPort}/stream?topic=${topic}`
+  if (!small) return base
+  return `${base}&width=${small.width}&height=${Math.round((small.width * camera.height) / camera.width)}&quality=${small.quality}`
+}
+
 export class RobotSession {
   readonly bridge: BridgeLike
   readonly robot: Robot
   readonly profile: Profile
   entry: RobotEntry
-  private state: SessionState = { status: 'idle', rtt: null, linkOk: true, batteryMv: null, lastSeenAt: null, activeMode: null, stopped: false, stops: 0 }
+  private state: SessionState
   private listeners = new Set<() => void>()
   private teardown: (() => void)[] = []
   private probeTimer: ReturnType<typeof setInterval> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private misses = 0
+  // bumped whenever the probe restarts, so an answer to an older probe is ignored
+  private probeGeneration = 0
+  // when the link last went down while connected, ms since the epoch
+  private downSince: number | null = null
   private disposed = false
 
-  constructor(entry: RobotEntry, makeBridge: () => BridgeLike) {
+  // `stopped` carries a STOP over to a session that replaces another for the same robot
+  constructor(entry: RobotEntry, makeBridge: () => BridgeLike, options: { stopped?: boolean } = {}) {
     this.entry = entry
     this.profile = PROFILES[entry.type]
     this.bridge = makeBridge()
     this.robot = createRobot(this.bridge, this.profile)
+    this.state = { ...INITIAL_STATE, stopped: options.stopped ?? false }
   }
 
   getState = () => this.state
@@ -78,44 +101,48 @@ export class RobotSession {
       this.bridge.subscribe(
         this.profile.batteryTopic,
         'std_msgs/msg/UInt16',
-        (msg: { data: number }) => this.set({ batteryMv: msg.data }),
+        (msg: { data: number }) => {
+          if (msg.data !== this.state.batteryMv) this.set({ batteryMv: msg.data })
+        },
         BATTERY_THROTTLE_MS
       )
     )
     this.bridge.autoReconnect = true
-    this.bridge.connect(`ws://${this.entry.host}:${this.entry.bridgePort}`)
+    this.bridge.connect(bridgeUrl(this.entry))
   }
 
+  // the robot is leaving the app (removed, or replaced by an edit): stop everything it is doing
   dispose() {
-    this.disposed = true
-    if (this.bridge.getStatus() === 'connected') this.robot.stopMotion()
+    this.standDown()
     this.stopProbe()
     this.stopHeartbeat()
     for (const undo of this.teardown) undo()
     this.teardown = []
-    this.bridge.disconnect()
+    this.set({ status: 'idle', activeMode: null })
+    this.disposed = true
     this.listeners.clear()
+    this.bridge.disconnect()
   }
 
-  // a camera stream; `small` scales it to that width, keeping the camera's shape, at low quality
   videoUrl(topic: string, small?: { width: number; quality: number }) {
-    const base = `http://${this.entry.host}:${this.entry.videoPort}/stream?topic=${topic}`
-    if (!small) return base
-    const { width, height } = this.profile.camera
-    return `${base}&width=${small.width}&height=${Math.round((small.width * height) / width)}&quality=${small.quality}`
+    return streamUrl(this.entry, topic, this.profile.camera, small)
   }
 
-  // stop moving without locking the controls: leaving a screen, the app going to the background
+  // a screen that drove the robot is closing: stop manual motion. A running mode is
+  // left alone, since the mode, not the screen, is driving.
   halt() {
-    if (this.bridge.getStatus() === 'connected') this.robot.stopMotion()
+    if (this.bridge.getStatus() === 'connected' && !this.state.activeMode) this.robot.stopMotion()
   }
 
-  // STOP: halt everything, leave any mode, and lock the controls until resume
+  // the app went to the background: end modes, action groups and motion, but stay unlocked
+  pause() {
+    this.standDown()
+  }
+
+  // STOP: end everything and lock the controls until resume. Sent again on reconnect
+  // when the robot could not hear it.
   stop() {
-    this.robot.stopAll()
-    const mode = this.state.activeMode
-    if (mode) this.robot.exitMode(mode).catch(() => {})
-    this.setMode(null)
+    this.standDown()
     this.set({ stopped: true, stops: this.state.stops + 1 })
   }
 
@@ -124,10 +151,17 @@ export class RobotSession {
   }
 
   async enterMode(mode: ModeDef) {
+    if (this.state.stopped) throw new Error('Stopped: resume first')
+    const stops = this.state.stops
     const current = this.state.activeMode
-    if (current && current.id !== mode.id) await this.robot.exitMode(current).catch(() => {})
+    if (current && current.id !== mode.id) await this.exitMode()
     this.robot.stopMotion()
     await this.robot.enterMode(mode)
+    // STOP, or the robot leaving the fleet, while the mode was starting: undo it
+    if (this.disposed || this.state.stops !== stops) {
+      this.robot.exitMode(mode).catch(() => {})
+      throw new Error('Stopped while the mode was starting')
+    }
     this.setMode(mode)
   }
 
@@ -137,6 +171,14 @@ export class RobotSession {
     if (mode) await this.robot.exitMode(mode).catch(() => {})
   }
 
+  // stop everything the robot is doing: motion, an action group, a mode
+  private standDown() {
+    const mode = this.state.activeMode
+    this.setMode(null)
+    this.robot.stopAll()
+    if (mode) this.robot.exitMode(mode).catch(() => {})
+  }
+
   private set(patch: Partial<SessionState>) {
     if (this.disposed) return
     this.state = { ...this.state, ...patch }
@@ -144,18 +186,35 @@ export class RobotSession {
   }
 
   private onStatus(status: BridgeStatus) {
-    this.set({ status })
-    if (status === 'connected') {
-      this.startProbe()
-      if (this.state.activeMode) this.startHeartbeat()
-    } else {
+    if (this.disposed) return
+    if (status !== 'connected') {
+      if (this.state.status === 'connected') this.downSince = Date.now()
       this.stopProbe()
       this.stopHeartbeat()
-      this.set({ rtt: null })
+      this.set({ status, rtt: null })
+      return
     }
+
+    // a mode the robot ended on its own while it heard no heartbeats
+    const mode = this.state.activeMode
+    const lapsed = mode !== null && this.downSince !== null && Date.now() - this.downSince >= MODE_TIMEOUT_MS
+    this.downSince = null
+    if (lapsed && mode) {
+      this.robot.exitMode(mode).catch(() => {})
+      this.state = { ...this.state, activeMode: null }
+    }
+    // the robot may still be moving on a command from before the link went down, and a
+    // STOP pressed meanwhile never reached it
+    if (this.state.stopped) this.robot.stopAll()
+    else if (!this.state.activeMode) this.robot.stopMotion()
+
+    this.set({ status })
+    this.startProbe()
+    if (this.state.activeMode) this.startHeartbeat()
   }
 
   private setMode(mode: ModeDef | null) {
+    if (this.disposed) return
     this.set({ activeMode: mode })
     this.stopHeartbeat()
     if (mode && this.state.status === 'connected') this.startHeartbeat()
@@ -169,25 +228,27 @@ export class RobotSession {
   }
 
   private stopProbe() {
+    this.probeGeneration += 1
     if (this.probeTimer) clearInterval(this.probeTimer)
     this.probeTimer = null
   }
 
   private probe() {
     const started = Date.now()
+    const generation = this.probeGeneration
     this.robot
       .ping(PING_TIMEOUT_MS)
       .then(() => {
-        if (this.disposed) return
+        if (this.disposed || generation !== this.probeGeneration) return
         this.misses = 0
         const now = Date.now()
         this.set({ rtt: now - started, linkOk: true, lastSeenAt: now })
       })
       .catch(() => {
-        if (this.disposed) return
+        if (this.disposed || generation !== this.probeGeneration) return
         this.misses += 1
         // the robot may be moving on a link that is going: tell it to stop while it might still hear
-        if (this.misses === 1) this.robot.stopMotion()
+        if (this.misses === 1 && !this.state.activeMode) this.robot.stopMotion()
         this.set({ rtt: null, linkOk: false })
         if (this.misses >= MISSES_BEFORE_RECONNECT) this.bridge.reconnect()
       })
@@ -196,10 +257,12 @@ export class RobotSession {
   private startHeartbeat() {
     this.stopHeartbeat()
     const mode = this.state.activeMode
-    if (!mode) return
-    this.heartbeatTimer = setInterval(() => {
+    if (!mode || this.disposed) return
+    const beat = () => {
       this.robot.heartbeat(mode).catch(() => {})
-    }, HEARTBEAT_MS)
+    }
+    beat()
+    this.heartbeatTimer = setInterval(beat, HEARTBEAT_MS)
   }
 
   private stopHeartbeat() {

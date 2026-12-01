@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ActivityIndicator } from 'react-native'
+import { ActivityIndicator, Keyboard } from 'react-native'
 import { Text, View, XStack, YStack } from 'tamagui'
 
 import { PrimaryButton, SecondaryButton } from '@/components/Buttons'
@@ -10,21 +10,20 @@ import { usePalette } from '@/hooks/usePalette'
 import { validateDraft, type FormErrors, type RobotDraft, type RobotForm } from '@/ros/fleetStore'
 import { makeBridge, useFleet, useRobots } from '@/ros/FleetProvider'
 import { probeRobot, type ProbeResult } from '@/ros/probe'
-import { PROFILES, type RobotType } from '@/ros/profiles'
+import { PROFILES } from '@/ros/profiles'
+import { SMALL_STREAM, streamUrl } from '@/ros/session'
+import { colorTokens } from '@/theme/palettes'
 
-import { RobotFields, TypePicker } from './RobotFormView'
-import { CARD_LOW_RES } from './FleetCard'
+import { changeType, RobotFields, typeName, TypePicker } from './RobotFormView'
 
 type Step = { kind: 'form' } | { kind: 'checking'; draft: RobotDraft } | { kind: 'checked'; draft: RobotDraft; result: ProbeResult }
 
-// a new robot is named after its type until the name is changed
-const typeName = (type: RobotType) => PROFILES[type].label.split(' ')[0]
 const BLANK: RobotForm = { name: typeName('spider'), type: 'spider', host: '', bridgePort: '9090', videoPort: '8080' }
 
 // The last card in the fleet row. At rest it invites; opened, it becomes the form, then the checks.
 export function AddCard({ open, onOpen, onClose, canCancel }: { open: boolean; onOpen: () => void; onClose: () => void; canCancel: boolean }) {
   return (
-    <YStack flex={1} rounded="2xl" overflow="hidden" bg="color-2" borderWidth={1} borderColor="border-color" aria-label="Add a robot">
+    <YStack flex={1} rounded="2xl" overflow="hidden" bg="color-2" borderWidth={1} borderColor="border-color">
       {open ? <AddFlow onClose={onClose} canCancel={canCancel} /> : <Invitation onOpen={onOpen} />}
     </YStack>
   )
@@ -34,11 +33,11 @@ function Invitation({ onOpen }: { onOpen: () => void }) {
   return (
     <>
       <XStack flex={1} items="center" justify="center" gap="5" bg="color-1">
-        <RobotGlyph body="walker" size={80} color="#7c8494" strokeWidth={1.8} />
-        <View theme="accent" w={64} h={64} rounded="full" items="center" justify="center" bg="accent-background">
-          <PlusIcon size={28} color="#ffffff" />
+        <RobotGlyph body="walker" size={80} color={colorTokens['surface-500']} strokeWidth={1.8} />
+        <View w={64} h={64} rounded="full" items="center" justify="center" bg="accent-background">
+          <PlusIcon size={28} color={colorTokens.white} />
         </View>
-        <RobotGlyph body="rover" size={80} color="#7c8494" strokeWidth={1.8} />
+        <RobotGlyph body="rover" size={80} color={colorTokens['surface-500']} strokeWidth={1.8} />
       </XStack>
       <YStack p="4" gap="1.5">
         <Text fontSize="lg" fontWeight="600">
@@ -60,6 +59,7 @@ function AddFlow({ onClose, canCancel }: { onClose: () => void; canCancel: boole
   const [step, setStep] = useState<Step>({ kind: 'form' })
 
   const connect = () => {
+    Keyboard.dismiss()
     const result = validateDraft(form, robots)
     if (!result.ok) {
       setErrors(result.errors)
@@ -83,7 +83,7 @@ function AddFlow({ onClose, canCancel }: { onClose: () => void; canCancel: boole
       <>
         <TypePicker
           value={form.type}
-          onChange={(type) => setForm((f) => ({ ...f, type, name: !f.name || f.name === typeName(f.type) ? typeName(type) : f.name }))}
+          onChange={(type) => setForm((f) => changeType(f, type))}
         />
         <YStack p="4" gap="3">
           <RobotFields form={form} errors={errors} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />
@@ -100,7 +100,7 @@ function AddFlow({ onClose, canCancel }: { onClose: () => void; canCancel: boole
   const result = step.kind === 'checked' ? step.result : null
   const allOk = result !== null && result.bridge.ok && result.video.ok && result.type.ok
   const { camera, feeds } = PROFILES[draft.type]
-  const url = `http://${draft.host}:${draft.videoPort}/stream?topic=${feeds.rgb}&width=${CARD_LOW_RES.width}&height=${Math.round((CARD_LOW_RES.width * camera.height) / camera.width)}&quality=${CARD_LOW_RES.quality}`
+  const url = streamUrl(draft, feeds.rgb, camera, SMALL_STREAM)
 
   return (
     <>
@@ -109,7 +109,7 @@ function AddFlow({ onClose, canCancel }: { onClose: () => void; canCancel: boole
           <MjpegView url={url} compact fit="cover" />
         ) : (
           <YStack flex={1} items="center" justify="center">
-            <CameraIcon size={40} color="#5d6574" />
+            <CameraIcon size={40} color={colorTokens['surface-600']} />
           </YStack>
         )}
       </View>

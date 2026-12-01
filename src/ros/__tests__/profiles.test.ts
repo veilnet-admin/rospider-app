@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, statSync } from 'fs'
 import { join } from 'path'
 
 import { PROFILES, ROBOT_TYPES, detectType } from '../profiles'
+import { RosBridge } from '../rosbridge'
 
 describe('robot profiles', () => {
   it('has a profile for every type', () => {
@@ -44,8 +45,16 @@ describe('source', () => {
       return /\.tsx?$/.test(name) ? [path] : []
     })
 
+  // rosbridge.ts names it once, to refuse it
   it('never calls the bus-servo state service', () => {
-    const offenders = files(join(__dirname, '..', '..')).filter((f) => readFileSync(f, 'utf8').includes('bus_servo/get_state'))
+    const offenders = files(join(__dirname, '..', '..'))
+      .filter((f) => !f.endsWith(join('ros', 'rosbridge.ts')))
+      .filter((f) => readFileSync(f, 'utf8').includes('bus_servo/get_state'))
     expect(offenders).toEqual([])
+  })
+
+  it('has the bridge refuse it, however its name was built', async () => {
+    const ns = '/ros_robot_controller/bus_servo'
+    await expect(new RosBridge().callService(`${ns}/get_state`)).rejects.toThrow(/never called/)
   })
 })

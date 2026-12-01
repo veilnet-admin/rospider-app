@@ -7,7 +7,7 @@ const near = (DEPTH_BAND_MM / 1000).toFixed(1)
 const far = ((DEPTH_BAND_MM * DEPTH_COLORS.length) / 1000).toFixed(1)
 
 // lays the depth camera over the picture; shows its colour key while on
-export function DepthSwitch({ on, onChange, disabled }: { on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
+export function DepthSwitch({ on, missing, onChange, disabled }: { on: boolean; missing?: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
   return (
     <XStack
       theme="dark"
@@ -23,7 +23,8 @@ export function DepthSwitch({ on, onChange, disabled }: { on: boolean; onChange:
       opacity={disabled ? 0.5 : 1}
       role="switch"
       aria-checked={on}
-      aria-label="Depth overlay"
+      aria-disabled={disabled}
+      aria-label={missing ? 'Depth overlay, no depth from the robot' : 'Depth overlay'}
       onPress={disabled ? undefined : () => onChange(!on)}
     >
       <XStack w={38} h={24} p={3} rounded="full" bg={on ? 'brand-600' : 'surface-700'} justify={on ? 'flex-end' : 'flex-start'}>
@@ -32,6 +33,11 @@ export function DepthSwitch({ on, onChange, disabled }: { on: boolean; onChange:
       <Text fontSize="sm" fontWeight="600">
         Depth
       </Text>
+      {missing ? (
+        <Text fontSize="xs" color="warn-400">
+          not available
+        </Text>
+      ) : null}
       {on ? (
         <XStack items="center" gap="1.5">
           <Text fontFamily="mono" fontSize="xs" opacity={0.8}>

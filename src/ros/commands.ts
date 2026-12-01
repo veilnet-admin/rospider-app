@@ -1,8 +1,9 @@
 import type { ModeDef, Profile } from './profiles'
-import type { BridgeLike } from './session'
+import type { BridgeLike } from './rosbridge'
 
-// Commands and services one robot answers. Spider-only calls are only offered
-// where its profile says it has an arm, gaits or actions.
+// Commands and services one robot answers. Every call is here for every type; the
+// screens offer the Spider-only ones only where the robot's profile has an arm,
+// gaits or actions.
 
 export type Gait = 'tripod' | 'ripple'
 export type Stance = 'low' | 'middle' | 'high'
@@ -129,8 +130,6 @@ export function createRobot(bridge: BridgeLike, profile: Profile) {
     startTrajectory: () => call('/hand_trajectory/start'),
     stopTrajectory: () => call('/hand_trajectory/stop'),
 
-    rosVersion: () => call<{ version: number; distro: string }>('/rosapi/get_ros_version'),
-    topics: () => call<{ topics: string[]; types: string[] }>('/rosapi/topics'),
     // cheapest round trip through rosbridge, for latency
     ping: (timeoutMs: number) => bridge.callService('/rosapi/get_time', {}, timeoutMs),
 
@@ -153,14 +152,13 @@ export function yawFromQuaternion(q: Quaternion) {
   return Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 }
 
-export function pitchDegrees(q: Quaternion) {
-  const sinp = Math.max(-1, Math.min(1, 2 * (q.w * q.y - q.z * q.x)))
-  return (Math.asin(sinp) * 180) / Math.PI
-}
-
 export function rollPitchYaw(q: Quaternion) {
   const roll = Math.atan2(2 * (q.w * q.x + q.y * q.z), 1 - 2 * (q.x * q.x + q.y * q.y))
   const sinp = 2 * (q.w * q.y - q.z * q.x)
   const pitch = Math.abs(sinp) >= 1 ? (Math.sign(sinp) * Math.PI) / 2 : Math.asin(sinp)
   return { roll, pitch, yaw: yawFromQuaternion(q) }
+}
+
+export function pitchDegrees(q: Quaternion) {
+  return (rollPitchYaw(q).pitch * 180) / Math.PI
 }

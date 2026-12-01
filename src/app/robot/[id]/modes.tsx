@@ -13,6 +13,8 @@ import type { LidarBehavior } from "@/ros/commands";
 import { useRobot, useSessionState } from "@/ros/FleetProvider";
 import type { ModeDef } from "@/ros/profiles";
 
+const DEFAULT_TOLERANCE = 0.5;
+
 const LIDAR_BEHAVIORS: { value: LidarBehavior; label: string; caption: string }[] = [
   { value: 1, label: "Avoid", caption: "Walks and steers around obstacles" },
   { value: 2, label: "Follow", caption: "Keeps its distance behind the nearest object" },
@@ -22,13 +24,13 @@ const LIDAR_BEHAVIORS: { value: LidarBehavior; label: string; caption: string }[
 export default function Modes() {
   const session = useRobot();
   const { robot, profile } = session;
-  const { activeMode, stopped } = useSessionState(session);
+  const { activeMode, stopped, status, linkOk } = useSessionState(session);
   // what this screen started, keyed to the mode it belongs to, so a mode that ends takes it along
   const [runningFor, setRunningFor] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [behavior, setBehavior] = useState<LidarBehavior>(1);
-  const [tolerance, setTolerance] = useState(0.5);
+  const [tolerance, setTolerance] = useState(DEFAULT_TOLERANCE);
   const [target, setTarget] = useState<{ mode: string; rgb: string } | null>(null);
 
   const modes = profile.modes;
@@ -41,6 +43,8 @@ export default function Modes() {
   const start = async (next: ModeDef) => {
     setBusy(next.id);
     setError(null);
+    // each mode starts from the robot's own colour tolerance
+    setTolerance(DEFAULT_TOLERANCE);
     try {
       await session.enterMode(next);
       if (next.kind === "lidar") await robot.setLidarBehavior(next, behavior);
@@ -114,6 +118,7 @@ export default function Modes() {
     );
   }
 
+  const beating = status === "connected" && linkOk;
   const statusLabel = running ? "Running" : mode.kind === "trajectory" ? "Ready" : "Paused";
 
   return (
@@ -137,7 +142,7 @@ export default function Modes() {
       <XStack flex={1} minH={0} gap="5">
         <YStack flex={1} minW={0} rounded="2xl" overflow="hidden" borderWidth={1} borderColor="border-color" bg="video" items="center" justify="center">
           {mode.feed ? (
-            <MjpegView url={session.videoUrl(mode.feed)} onTap={mode.kind === "color" ? pickColor : undefined} />
+            <MjpegView url={session.videoUrl(mode.feed)} onTap={mode.kind === "color" ? pickColor : undefined} reloadKey={status} />
           ) : (
             <Text theme="dark" maxW={360} p="6" fontSize="lg" lineHeight={1.5} text="center" color="color" opacity={0.85}>
               {mode.kind === "lidar" ? "The robot is using its LiDAR. Watch the scan on the Sensors tab." : mode.hint}
@@ -150,9 +155,9 @@ export default function Modes() {
               </Mono>
             </View>
           ) : null}
-          {mode.kind === "color" ? (
+          {mode.feed && mode.hint ? (
             <XStack theme="dark" position="absolute" l={14} b={14} h={40} px="3.5" gap="2.5" items="center" rounded="lg" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER} pointerEvents="none">
-              <TargetIcon color={OVERLAY_INK} />
+              {mode.kind === "color" ? <TargetIcon color={OVERLAY_INK} /> : null}
               <Text fontSize="sm" color="color">
                 {mode.hint}
               </Text>
@@ -247,12 +252,16 @@ export default function Modes() {
 
           <YStack gap="1.5" px="5" py="4" rounded="2xl" bg="color-1" borderWidth={1} borderColor="border-color">
             <XStack items="center" gap="2.5">
-              <View theme="accent" w={8} h={8} rounded="full" bg="accent-background" />
+              <View w={8} h={8} rounded="full" bg={beating ? "accent-background" : "warn-500"} />
               <Text fontSize="sm" fontWeight="600">
-                Heartbeat active
+                {beating ? "Heartbeat active" : "Heartbeat paused"}
               </Text>
             </XStack>
-            <Muted>The app checks in every 2 s. If the tablet drops off the network, the mode exits on its own within 5 s.</Muted>
+            <Muted>
+              {beating
+                ? "The app checks in every 2 s. If the tablet drops off the network, the mode exits on its own within 5 s."
+                : "The link to the robot is down. Unless it comes back, the mode exits on its own within 5 s."}
+            </Muted>
           </YStack>
         </YStack>
       </XStack>

@@ -1,34 +1,34 @@
-import { router } from 'expo-router'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { Keyboard } from 'react-native'
 import { Text, View, XStack, YStack } from 'tamagui'
 
-import { PrimaryButton, SecondaryButton } from '@/components/Buttons'
+import { PrimaryButton, SecondaryButton, StopButton } from '@/components/Buttons'
 import { MoreIcon, OfflineIcon, RobotGlyph } from '@/components/icons'
 import { MjpegView } from '@/components/MjpegView'
 import { Mono, Muted } from '@/components/Panel'
 import { usePalette } from '@/hooks/usePalette'
+import { openRobot } from '@/navigation'
 import { validateDraft, type FormErrors, type RobotEntry, type RobotForm } from '@/ros/fleetStore'
-import { useFleet, useRobots, useSessionState } from '@/ros/FleetProvider'
-import { PROFILES } from '@/ros/profiles'
+import { useFleet, useRobots, useSession, useSessionState } from '@/ros/FleetProvider'
+import { SMALL_STREAM } from '@/ros/session'
 import { batteryReading } from '@/ros/telemetry'
+import { colorTokens } from '@/theme/palettes'
 
-import { robotHref } from '@/components/RobotTopBar'
+import { changeType, RobotFields, TypePicker } from './RobotFormView'
 
-import { RobotFields, TypePicker } from './RobotFormView'
+type CardView = 'card' | 'menu' | 'edit' | 'confirm-remove'
 
-// the fleet row and the other-camera window stream small and light
-export const CARD_LOW_RES = { width: 320, quality: 40 }
-
-type View_ = 'card' | 'menu' | 'edit' | 'confirm-remove'
-
-export function FleetCard({ entry }: { entry: RobotEntry }) {
+// one robot in the fleet row; `live` streams its camera, off while the fleet screen is hidden
+export function FleetCard({ entry, live }: { entry: RobotEntry; live: boolean }) {
   const fleet = useFleet()
-  const session = fleet.session(entry.id)
+  // the robot's current session: an edit that relinks it replaces the session
+  const session = useSession(entry.id)
   const state = useSessionState(session)
-  const [view, setView] = useState<View_>('card')
+  const { ink, muted, warnInk } = usePalette()
+  const [view, setView] = useState<CardView>('card')
 
   if (!session) return null
-  const profile = PROFILES[entry.type]
+  const { profile } = session
   const online = state.status === 'connected'
 
   if (view === 'edit') return <EditCard entry={entry} onDone={() => setView('card')} />
@@ -43,8 +43,8 @@ export function FleetCard({ entry }: { entry: RobotEntry }) {
       <View flex={1} minH={190} bg={online ? 'video' : 'color-1'}>
         {online ? (
           <>
-            <MjpegView key={`${state.status}`} url={session.videoUrl(profile.feeds.rgb, CARD_LOW_RES)} compact fit="cover" />
-            <Badge position="left">
+            {live ? <MjpegView url={session.videoUrl(profile.feeds.rgb, SMALL_STREAM)} compact fit="cover" /> : null}
+            <Badge>
               <View w={7} h={7} rounded="full" bg="ok-400" />
               <Text fontSize="xs" fontWeight="600" color="white">
                 LIVE · RGB
@@ -60,7 +60,7 @@ export function FleetCard({ entry }: { entry: RobotEntry }) {
           </>
         ) : (
           <YStack flex={1} items="center" justify="center" gap="2">
-            <OfflineIcon color="#7c8494" />
+            <OfflineIcon color={colorTokens['surface-500']} />
             <Text fontSize="base" fontWeight="600">
               Offline
             </Text>
@@ -72,7 +72,7 @@ export function FleetCard({ entry }: { entry: RobotEntry }) {
       <YStack p="4" gap="3.5">
         <XStack items="center" gap="3">
           <View w={46} h={46} rounded="lg" items="center" justify="center" bg="color-1">
-            <Glyph body={profile.body} />
+            <RobotGlyph body={profile.body} size={32} color={ink} />
           </View>
           <YStack flex={1} minW={0} gap="0.5">
             <Text fontSize="lg" fontWeight="600" numberOfLines={1}>
@@ -82,8 +82,18 @@ export function FleetCard({ entry }: { entry: RobotEntry }) {
               {profile.label} · <Mono fontSize="sm">{entry.host}</Mono>
             </Muted>
           </YStack>
-          <View w={44} h={44} rounded="lg" items="center" justify="center" role="button" aria-label={`More options for ${entry.name}`} onPress={() => setView(view === 'menu' ? 'card' : 'menu')}>
-            <MoreIcon color="#a3aab7" />
+          <View
+            w={44}
+            h={44}
+            rounded="lg"
+            items="center"
+            justify="center"
+            role="button"
+            aria-label={`More options for ${entry.name}`}
+            aria-expanded={view === 'menu'}
+            onPress={() => setView(view === 'menu' ? 'card' : 'menu')}
+          >
+            <MoreIcon color={muted} />
           </View>
         </XStack>
 
@@ -97,10 +107,7 @@ export function FleetCard({ entry }: { entry: RobotEntry }) {
             <Text fontSize="sm">Remove {entry.name} from the fleet? It is stopped and disconnected.</Text>
             <XStack gap="2.5">
               <SecondaryButton size="md" label="Cancel" onPress={() => setView('card')} />
-              <XStack flex={1} h={48} items="center" justify="center" rounded="xl" bg="stop-700" role="button" onPress={() => {
-                session.stop()
-                fleet.remove(entry.id)
-              }}>
+              <XStack flex={1} h={48} items="center" justify="center" rounded="xl" bg="stop-700" role="button" onPress={() => fleet.remove(entry.id)}>
                 <Text fontSize="base" fontWeight="600" color="white">
                   Remove
                 </Text>
@@ -110,42 +117,21 @@ export function FleetCard({ entry }: { entry: RobotEntry }) {
         ) : (
           <XStack gap="2">
             <Stat label="Link" value={link} dot={online && state.linkOk ? 'ok-400' : online ? 'warn-400' : 'surface-500'} mono />
-            <Stat label="Battery" value={battery.label} tone={battery.low ? 'warn' : undefined} mono />
+            <Stat label="Battery" value={battery.label} color={battery.low ? warnInk : undefined} mono />
             <Stat label="Mode" value={mode} />
           </XStack>
         )}
 
         <XStack gap="2.5">
-          <PrimaryButton flex size="md" label="Open controls" disabled={!online} onPress={() => router.push(robotHref(entry.id))} />
-          <XStack
-            h={48}
-            px="5"
-            items="center"
-            justify="center"
-            rounded="xl"
-            borderWidth={1.5}
-            borderColor="stop-500"
-            opacity={online ? 1 : 0.4}
-            role="button"
-            aria-label={`Stop ${entry.name}`}
-            onPress={online ? () => session.stop() : undefined}
-          >
-            <Text fontSize="base" fontWeight="700" letterSpacing={0.5} color="stop-500">
-              STOP
-            </Text>
-          </XStack>
+          <PrimaryButton flex size="md" label="Open controls" disabled={!online} onPress={() => openRobot(entry.id)} />
+          <StopButton size="md" variant="outline" a11yLabel={`Stop ${entry.name}`} onPress={() => session.stop()} />
         </XStack>
       </YStack>
     </YStack>
   )
 }
 
-function Glyph({ body }: { body: 'walker' | 'rover' }) {
-  const { ink } = usePalette()
-  return <RobotGlyph body={body} size={32} color={ink} />
-}
-
-function Badge({ children }: { children: React.ReactNode; position: 'left' }) {
+function Badge({ children }: { children: ReactNode }) {
   return (
     <XStack position="absolute" l={12} t={12} h={26} px="2.5" gap="1.5" items="center" rounded="full" bg="rgba(13,15,19,0.72)">
       {children}
@@ -153,7 +139,7 @@ function Badge({ children }: { children: React.ReactNode; position: 'left' }) {
   )
 }
 
-function Stat({ label, value, dot, tone, mono }: { label: string; value: string; dot?: 'ok-400' | 'warn-400' | 'surface-500'; tone?: 'warn'; mono?: boolean }) {
+function Stat({ label, value, dot, color, mono }: { label: string; value: string; dot?: 'ok-400' | 'warn-400' | 'surface-500'; color?: string; mono?: boolean }) {
   return (
     <YStack flex={1} minW={0} gap="1" px="3" py="2.5" rounded="lg" bg="color-1">
       <Text fontSize="xs" opacity={0.7}>
@@ -161,7 +147,7 @@ function Stat({ label, value, dot, tone, mono }: { label: string; value: string;
       </Text>
       <XStack items="center" gap="1.5">
         {dot ? <View w={8} h={8} rounded="full" bg={dot} /> : null}
-        <Text fontSize="sm" fontWeight="600" numberOfLines={1} fontFamily={mono ? 'mono' : undefined} color={tone === 'warn' ? 'warn-500' : 'color'}>
+        <Text fontSize="sm" fontWeight="600" numberOfLines={1} fontFamily={mono ? 'mono' : undefined} style={color ? { color } : undefined}>
           {value}
         </Text>
       </XStack>
@@ -182,6 +168,7 @@ function EditCard({ entry, onDone }: { entry: RobotEntry; onDone: () => void }) 
   const [errors, setErrors] = useState<FormErrors>({})
 
   const save = () => {
+    Keyboard.dismiss()
     const result = validateDraft(form, robots, entry.id)
     if (!result.ok) {
       setErrors(result.errors)
@@ -193,7 +180,7 @@ function EditCard({ entry, onDone }: { entry: RobotEntry; onDone: () => void }) 
 
   return (
     <YStack flex={1} rounded="2xl" overflow="hidden" bg="color-2" borderWidth={1} borderColor="border-color">
-      <TypePicker value={form.type} onChange={(type) => setForm((f) => ({ ...f, type }))} />
+      <TypePicker value={form.type} onChange={(type) => setForm((f) => changeType(f, type))} />
       <YStack p="4" gap="3">
         <RobotFields form={form} errors={errors} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />
         <XStack gap="2.5">
