@@ -410,7 +410,7 @@ describe('RobotSession, catching up after an outage', () => {
     expect(bridge.calls).not.toContain('/lidar_app/enter')
   })
 
-  it('settles what is owed before starting a mode, so none of it follows the start', async () => {
+  it('keeps the controls locked while a stop is owed, until a probe sent after it answers', async () => {
     const { bridge, session } = make(spider)
     bridge.answer = () => Promise.reject(new Error('timed out'))
     session.start()
@@ -420,18 +420,18 @@ describe('RobotSession, catching up after an outage', () => {
     bridge.answer = () => new Promise((resolve) => (answer = resolve))
     jest.advanceTimersByTime(3000)
     session.pause()
-    // an older probe answers: the link looks healthy, the stop is still owed
+    // an older probe answers: it says nothing of the stop, so nothing unlocks
     answer({})
     await flush()
-    expect(session.getState().linkOk).toBe(true)
+    expect(controlsBlocked(session.getState())).toBe(true)
+    await expect(session.enterMode(lidarOf(spider))).rejects.toThrow()
+    // the next probe left after the stop: its answer resends the stop, then unlocks
     bridge.answer = () => Promise.resolve({})
-    bridge.published = []
-    await session.enterMode(lidarOf(spider))
-    expect(bridge.published.map((p) => p.topic)).toContain('/controller/run_actionset')
     bridge.published = []
     jest.advanceTimersByTime(3000)
     await flush()
-    expect(bridge.published.map((p) => p.topic)).not.toContain('/controller/run_actionset')
+    expect(bridge.published.map((p) => p.topic)).toContain('/controller/run_actionset')
+    expect(controlsBlocked(session.getState())).toBe(false)
     session.dispose()
   })
 

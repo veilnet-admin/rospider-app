@@ -173,7 +173,8 @@ export class RobotSession {
 
   async enterMode(mode: ModeDef) {
     if (this.state.stopped) throw new Error('Stopped: resume first')
-    // on a failing link the start may be lost, and a stop or exit still owed could land after it
+    // on a failing link the start may be lost, and a stop or exit still owed could land after
+    // it; the link only counts as healthy once nothing is owed
     if (this.state.status !== 'connected' || !this.state.linkOk) throw new Error('The link to the robot is failing')
     // a stand-down (STOP, the app leaving, the robot leaving the fleet) while this awaits cuts it off
     const cutoffs = this.state.cutoffs
@@ -181,11 +182,7 @@ export class RobotSession {
     const current = this.state.activeMode
     if (current && current.id !== mode.id) await this.exitMode()
     if (cutOff()) throw new Error('Stopped before the mode started')
-    // settle what is still owed now, ahead of the start, so none of it can follow the start
-    this.pendingExits = this.pendingExits.filter((m) => m.id !== mode.id)
-    this.sendOwedExits()
-    if (this.pendingStop) this.sendOwed()
-    else this.robot.stopMotion()
+    this.robot.stopMotion()
     const sentAt = Date.now()
     await this.robot.enterMode(mode)
     if (cutOff()) {
@@ -287,12 +284,12 @@ export class RobotSession {
       .then(() => {
         if (this.disposed || generation !== this.probeGeneration) return
         this.misses = 0
-        // the link came back without a redial: resend what was said while it failed, once
-        // the robot has answered a probe sent after it
-        if (owedSince === this.owedSince) {
-          if (this.pendingStop) this.sendOwed()
-          this.sendOwedExits()
-        }
+        // an answer to a probe sent before a stand-down says nothing of it: the link stays
+        // failing, and the controls locked, until a probe sent after it answers
+        if (owedSince !== this.owedSince) return
+        // the link came back without a redial: resend what was said while it failed
+        if (this.pendingStop) this.sendOwed()
+        this.sendOwedExits()
         const now = Date.now()
         this.set({ rtt: now - started, linkOk: true, lastSeenAt: now })
       })
