@@ -1,0 +1,120 @@
+import { ArmDriver, SERVO_MOVE_S, type ArmRobot } from '../armDriver'
+
+type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: Error) => void }
+const deferred = <T,>(): Deferred<T> => {
+  let resolve!: (v: T) => void
+  let reject!: (e: Error) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0))
+
+function fakeRobot() {
+  const poses: Deferred<any>[] = []
+  const solves: { position: [number, number, number]; pitch: number; answer: Deferred<any> }[] = []
+  const servos: { positions: [number, number][]; duration: number }[] = []
+  const robot: ArmRobot = {
+    getArmPose: () => {
+      const d = deferred<any>()
+      poses.push(d)
+      return d.promise
+    },
+    solveArmPose: (position, pitch) => {
+      const d = deferred<any>()
+      solves.push({ position, pitch, answer: d })
+      return d.promise
+    },
+    setServos: (positions, duration) => {
+      servos.push({ positions, duration })
+      return true
+    },
+  }
+  return { robot, poses, solves, servos }
+}
+
+const POSE = { success: true, solution: true, pose: { position: { x: 0.15, y: 0, z: 0.1 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } }
+const reach = { reach: 1, turn: 0, lift: 0, wrist: 0 } as const
+const idle = { reach: 0, turn: 0, lift: 0, wrist: 0 } as const
+
+describe('ArmDriver', () => {
+  it('reads the arm pose once, on the first move, and not while idle', async () => {
+    const { robot, poses } = fakeRobot()
+    const driver = new ArmDriver(robot)
+    driver.tick(idle, 'normal', 100)
+    expect(poses).toHaveLength(0)
+    driver.tick(reach, 'normal', 100)
+    driver.tick(reach, 'normal', 100)
+    expect(poses).toHaveLength(1)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    expect(poses).toHaveLength(1)
+  })
+
+  it('asks the solver for one target at a time and moves the servos to its answer', async () => {
+    const { robot, poses, solves, servos } = fakeRobot()
+    const driver = new ArmDriver(robot)
+    driver.tick(reach, 'normal', 100)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    driver.tick(reach, 'normal', 100)
+    driver.tick(reach, 'normal', 100)
+    expect(solves).toHaveLength(1)
+    solves[0].answer.resolve({ success: true, pulse: [510, 690, 160, 75] })
+    await flush()
+    expect(servos).toEqual([{ positions: [[19, 510], [20, 690], [21, 160], [22, 75]], duration: SERVO_MOVE_S }])
+    // the next tick sends the newest target, not each one it missed
+    driver.tick(reach, 'normal', 100)
+    expect(solves).toHaveLength(2)
+    expect(solves[1].position[0]).toBeGreaterThan(solves[0].position[0])
+  })
+
+  it('stays put when the target is out of reach', async () => {
+    const { robot, poses, solves, servos } = fakeRobot()
+    const driver = new ArmDriver(robot)
+    driver.tick(reach, 'normal', 100)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    solves[0].answer.resolve({ success: false, pulse: [] })
+    await flush()
+    expect(servos).toEqual([])
+    expect(driver.target()?.r).toBeCloseTo(0.15)
+  })
+
+  it('sends nothing once the controls are let go', async () => {
+    const { robot, poses, solves } = fakeRobot()
+    const driver = new ArmDriver(robot)
+    driver.tick(reach, 'normal', 100)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    solves[0].answer.resolve({ success: true, pulse: [500, 700, 155, 70] })
+    await flush()
+    for (let i = 0; i < 5; i++) driver.tick(idle, 'normal', 100)
+    const asked = solves.length
+    for (let i = 0; i < 10; i++) driver.tick(idle, 'normal', 100)
+    expect(solves).toHaveLength(asked)
+  })
+
+  it('rests: stows the arm, drops an answer that was on its way, and reads the pose again on the next move', async () => {
+    const { robot, poses, solves, servos } = fakeRobot()
+    const driver = new ArmDriver(robot)
+    driver.tick(reach, 'normal', 100)
+    poses[0].resolve(POSE)
+    await flush()
+    driver.tick(reach, 'normal', 100)
+    driver.rest()
+    solves[0].answer.resolve({ success: true, pulse: [510, 690, 160, 75] })
+    await flush()
+    expect(servos).toHaveLength(1)
+    expect(servos[0].positions.map(([id]) => id)).toEqual([19, 20, 21, 22, 23])
+    driver.tick(reach, 'normal', 100)
+    expect(poses).toHaveLength(2)
+  })
+})

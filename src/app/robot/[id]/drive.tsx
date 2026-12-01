@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import Svg, { Circle, Path } from "react-native-svg";
 import { Text, View, XStack, YStack } from "tamagui";
 
+import { ArmSide, GripperStick } from "@/components/drive/ArmControls";
 import { DepthSwitch } from "@/components/drive/DepthSwitch";
 import { LidarMini } from "@/components/drive/LidarMini";
 import { OtherCamera } from "@/components/drive/OtherCamera";
@@ -8,12 +10,16 @@ import { Joystick } from "@/components/Joystick";
 import { MjpegView } from "@/components/MjpegView";
 import { ChipGroup, Glass, GLASS, GLASS_BORDER, GLASS_LIGHT } from "@/components/Overlay";
 import { PanelTitle } from "@/components/Panel";
+import { RobotGlyph } from "@/components/icons";
+import { useArmControl } from "@/hooks/useArmControl";
 import type { Gait, Stance } from "@/ros/commands";
 import { useRobot, useSessionState } from "@/ros/FleetProvider";
 import { DriveShaper, type Command } from "@/motion/shaping";
 
 type Speed = "slow" | "normal" | "fast";
 type Feed = "rgb" | "ir";
+// what the sticks drive on a robot with an arm
+type Controls = "walk" | "arm";
 
 const SPEED_SCALE: Record<Speed, number> = { slow: 0.25, normal: 0.5, fast: 1 };
 const ZERO: Command = { vx: 0, vy: 0, wz: 0 };
@@ -40,10 +46,22 @@ export default function Drive() {
   const [gait, setGait] = useState<Gait>("tripod");
   const [stance, setStance] = useState<Stance>("middle");
   const [command, setCommand] = useState<Command>(ZERO);
+  const [controls, setControls] = useState<Controls>("walk");
 
   const stick = useRef({ x: 0, y: 0, turn: 0 });
   // a mode is driving, STOP was pressed, or the link is failing: the sticks do nothing
-  const locked = state.stopped || state.activeMode !== null || !state.linkOk || state.status !== "connected";
+  const blocked = state.stopped || state.activeMode !== null || !state.linkOk || state.status !== "connected";
+  const armMode = profile.arm && controls === "arm";
+  const locked = blocked || armMode;
+  const arm = useArmControl(session, armMode && !blocked, speed === "slow" ? "fine" : "normal");
+
+  const switchControls = (next: Controls) => {
+    if (next === controls) return;
+    // the sticks change meaning: stop walking first
+    stick.current = { x: 0, y: 0, turn: 0 };
+    session.halt();
+    setControls(next);
+  };
   const live = useRef({ locked, scale: SPEED_SCALE[speed] });
   useEffect(() => {
     live.current = { locked, scale: SPEED_SCALE[speed] };
@@ -153,49 +171,59 @@ export default function Drive() {
         <LidarMini session={session} />
       </View>
 
-      <Glass position="absolute" l={EDGE} b={EDGE} w={MOVE_CARD_W} px="4" pt="3" pb="4" gap="2" items="center" rounded="2xl" bg={GLASS_LIGHT}>
-        <XStack self="stretch" items="baseline" justify="space-between">
-          <PanelTitle>Move</PanelTitle>
-          {profile.driveStyle === "stream" ? (
-            <Text fontSize="xs" opacity={0.7}>
-              sideways strafes
-            </Text>
-          ) : null}
-        </XStack>
-        <Joystick
-          overlay
-          width={188}
-          height={188}
-          knob={64}
-          axis="both"
-          label="Move joystick"
-          disabled={locked}
-          onMove={(x, y) => {
-            stick.current.x = x;
-            stick.current.y = y;
-          }}
-        />
-      </Glass>
+      {armMode ? (
+        <>
+          <GripperStick arm={arm} disabled={blocked} width={MOVE_CARD_W} />
+          <ArmSide arm={arm} disabled={blocked} width={TURN_CARD_W} />
+        </>
+      ) : (
+        <>
+          <Glass position="absolute" l={EDGE} b={EDGE} w={MOVE_CARD_W} px="4" pt="3" pb="4" gap="2" items="center" rounded="2xl" bg={GLASS_LIGHT}>
+            <XStack self="stretch" items="baseline" justify="space-between">
+              <PanelTitle>Move</PanelTitle>
+              {profile.driveStyle === "stream" ? (
+                <Text fontSize="xs" opacity={0.7}>
+                  sideways strafes
+                </Text>
+              ) : null}
+            </XStack>
+            <Joystick
+              overlay
+              width={188}
+              height={188}
+              knob={64}
+              axis="both"
+              label="Move joystick"
+              disabled={locked}
+              onMove={(x, y) => {
+                stick.current.x = x;
+                stick.current.y = y;
+              }}
+            />
+          </Glass>
 
-      <XStack position="absolute" b={EDGE} l={EDGE * 2 + MOVE_CARD_W} r={EDGE * 2 + TURN_CARD_W} justify="center" items="center" gap="2" pointerEvents="box-none">
-        <StatusStrip command={command} />
-      </XStack>
+          <Glass position="absolute" r={EDGE} b={EDGE} w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
+            <PanelTitle>Turn</PanelTitle>
+            <Joystick
+              overlay
+              width={TURN_CARD_W - 32}
+              height={88}
+              knob={64}
+              axis="x"
+              label="Turn control"
+              disabled={locked}
+              onMove={(x) => {
+                stick.current.turn = x;
+              }}
+            />
+          </Glass>
+        </>
+      )}
 
-      <Glass position="absolute" r={EDGE} b={EDGE} w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
-        <PanelTitle>Turn</PanelTitle>
-        <Joystick
-          overlay
-          width={TURN_CARD_W - 32}
-          height={88}
-          knob={64}
-          axis="x"
-          label="Turn control"
-          disabled={locked}
-          onMove={(x) => {
-            stick.current.turn = x;
-          }}
-        />
-      </Glass>
+      <YStack position="absolute" b={EDGE} l={EDGE * 2 + MOVE_CARD_W} r={EDGE * 2 + TURN_CARD_W} items="center" gap="2" pointerEvents="box-none">
+        {armMode ? null : <StatusStrip command={command} />}
+        {profile.arm ? <ControlsSwitch value={controls} onChange={switchControls} body={profile.body} /> : null}
+      </YStack>
     </View>
   );
 }
@@ -250,5 +278,50 @@ function Readout({ label, value }: { label: string; value: string }) {
         {value}
       </Text>
     </XStack>
+  );
+}
+
+// Walk or Arm: what the two sticks drive
+function ControlsSwitch({ value, onChange, body }: { value: Controls; onChange: (next: Controls) => void; body: "walker" | "rover" }) {
+  const options: { value: Controls; label: string }[] = [
+    { value: "walk", label: "Walk" },
+    { value: "arm", label: "Arm" },
+  ];
+  return (
+    <XStack theme="dark" gap="1" p="1" rounded="xl" bg="rgba(13,15,19,0.85)" borderWidth={1} borderColor="rgba(255,255,255,0.14)" role="radiogroup" aria-label="What the sticks control">
+      {options.map((o) => {
+        const selected = o.value === value;
+        return (
+          <XStack
+            key={o.value}
+            w={140}
+            h={52}
+            items="center"
+            justify="center"
+            gap="2"
+            rounded="lg"
+            bg={selected ? "brand-600" : "transparent"}
+            role="radio"
+            aria-checked={selected}
+            onPress={() => onChange(o.value)}
+          >
+            {o.value === "walk" ? <RobotGlyph body={body} size={22} color="#f7f8fa" strokeWidth={3} /> : <ArmGlyph />}
+            <Text fontSize="base" fontWeight="600" color="white">
+              {o.label}
+            </Text>
+          </XStack>
+        );
+      })}
+    </XStack>
+  );
+}
+
+function ArmGlyph() {
+  return (
+    <Svg width={22} height={22} viewBox="0 0 24 24" fill="none" stroke="#f7f8fa" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M3 20h8M7 20v-5l6-6 4 2M17 11l3-3M17 11l3 3" />
+      <Circle cx={7} cy={15} r={1.8} />
+      <Circle cx={13} cy={9} r={1.8} />
+    </Svg>
   );
 }
