@@ -42,7 +42,7 @@ export default function Sensors() {
   const scan = useTopic<LaserScan>(session, profile.scanTopic, "sensor_msgs/msg/LaserScan", 250);
   const imu = useTopic<Imu>(session, "/imu", "sensor_msgs/msg/Imu", 200);
   const odom = useTopic<Odometry>(session, "/odom", "nav_msgs/msg/Odometry", 250);
-  const servos = useTopic<ServoStateList>(session, profile.arm ? "/controller_manager/servo_states" : "", "servo_controller_msgs/msg/ServoStateList", 1000);
+  const servos = useTopic<ServoStateList>(session, profile.arm ? ARM.statesTopic : "", ARM.statesType, 1000);
 
   const attitude = imu ? rollPitchYaw(imu.orientation) : null;
   const position = odom?.pose.pose.position;

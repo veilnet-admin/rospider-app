@@ -26,9 +26,14 @@ writing a profile.
   tablet, and auto-connected on launch. A dashboard shows every robot; each robot opens into its
   own control screens. One robot is driven at a time.
 - Dashboard tiles stream live, low-resolution video.
-- Motion is smooth: driving and the arm are shaped and rate-limited in the app.
-- The Spider's arm is driven in Arm mode, from a target the app holds; Rest returns it to the
-  robot's own stowed pose (no saved rest pose).
+- Motion is smooth: driving is shaped and rate-limited in the app.
+- The Spider's arm is driven in Arm mode by one thumbwheel per joint (base, shoulder, elbow on
+  the left; wrist, roll, Grip and Rest on the right). A wheel sets its joint's angle and the
+  joint follows, at most 180 deg/s; there is no arm speed. The arm is read from
+  `/controller_manager/servo_states` (the pulses last sent, no bus read) each time the wheels
+  come on. A wheel stops short of a pose that puts the elbow, wrist or gripper into the body,
+  among the legs or into the floor (`src/motion/armJoints.ts`, from the robot description;
+  tuned on the robot). Rest returns the arm to the robot's own stowed pose (no saved rest pose).
 - The battery warning starts at 10.5 V.
 - Theme colours come from src/theme/palettes.ts through Tamagui's theme builder
   (`themes.input.ts` generates `themes.ts`).

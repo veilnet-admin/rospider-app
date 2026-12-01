@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import Svg, { Circle, Path } from "react-native-svg";
 import { Text, View, XStack, YStack } from "tamagui";
 
-import { ArmSide, GripperStick } from "@/components/drive/ArmControls";
+import { ARM_LEFT_W, ARM_RIGHT_W, ArmWheelsLeft, ArmWheelsRight } from "@/components/drive/ArmControls";
 import { DepthSwitch } from "@/components/drive/DepthSwitch";
 import { LidarMini } from "@/components/drive/LidarMini";
 import { OtherCamera } from "@/components/drive/OtherCamera";
@@ -11,7 +11,7 @@ import { MjpegView } from "@/components/MjpegView";
 import { ChipGroup, Glass, GLASS, GLASS_BORDER, GLASS_LIGHT } from "@/components/Overlay";
 import { PanelTitle } from "@/components/Panel";
 import { RobotGlyph } from "@/components/icons";
-import { useArmControl } from "@/hooks/useArmControl";
+import { useArmJoints } from "@/hooks/useArmJoints";
 import type { Gait, Stance } from "@/ros/commands";
 import { useRobot, useSessionState } from "@/ros/FleetProvider";
 import { controlsBlocked } from "@/ros/session";
@@ -55,7 +55,7 @@ export default function Drive() {
   const blocked = controlsBlocked(state);
   const armMode = profile.arm && controls === "arm";
   const locked = blocked || armMode;
-  const arm = useArmControl(session, armMode && !blocked, speed === "slow" ? "fine" : "normal");
+  const arm = useArmJoints(session, armMode && !blocked);
 
   const switchControls = (next: Controls) => {
     if (next === controls) return;
@@ -151,6 +151,8 @@ export default function Drive() {
             label="Speed"
             value={speed}
             onChange={setSpeed}
+            // the arm's wheels set angles, not speeds
+            disabled={armMode}
             options={[
               { value: "slow", label: "Slow" },
               { value: "normal", label: "Normal" },
@@ -201,8 +203,8 @@ export default function Drive() {
 
       {armMode ? (
         <>
-          <GripperStick arm={arm} disabled={blocked} width={MOVE_CARD_W} />
-          <ArmSide arm={arm} disabled={blocked} width={TURN_CARD_W} />
+          <ArmWheelsLeft arm={arm} disabled={blocked} />
+          <ArmWheelsRight arm={arm} disabled={blocked} />
         </>
       ) : (
         <>
@@ -246,7 +248,7 @@ export default function Drive() {
         </>
       )}
 
-      <YStack position="absolute" b={EDGE} l={EDGE * 2 + MOVE_CARD_W} r={EDGE * 2 + TURN_CARD_W} items="center" gap="2" pointerEvents="box-none">
+      <YStack position="absolute" b={EDGE} l={EDGE * 2 + (armMode ? ARM_LEFT_W : MOVE_CARD_W)} r={EDGE * 2 + (armMode ? ARM_RIGHT_W : TURN_CARD_W)} items="center" gap="2" pointerEvents="box-none">
         <StatusStrip command={command} showSpeeds={!armMode} />
         {profile.arm ? <ControlsSwitch value={controls} onChange={switchControls} body={profile.body} /> : null}
       </YStack>

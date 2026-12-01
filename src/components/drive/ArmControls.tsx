@@ -1,67 +1,67 @@
-import { Text, View, XStack, YStack } from 'tamagui'
+import { Text, XStack, YStack } from 'tamagui'
 
-import type { useArmControl } from '@/hooks/useArmControl'
-import { colorTokens } from '@/theme/palettes'
+import type { useArmJoints } from '@/hooks/useArmJoints'
+import { JOINTS, type JointKey } from '@/motion/armJoints'
 
-import { Joystick } from '../Joystick'
 import { Glass, GLASS_LIGHT } from '../Overlay'
-import { PanelTitle } from '../Panel'
-import { CaretIcon } from '../icons'
+import { ThumbWheel, WHEEL_W } from './ThumbWheel'
 
-type Arm = ReturnType<typeof useArmControl>
+type Arm = ReturnType<typeof useArmJoints>
 
 const ARM_BORDER = 'rgba(96,165,250,0.5)'
+const GAP = 10
+const PAD = 14
+const SIDE_COLUMN_W = 128
 
-// the gripper stick: up pushes out, down pulls in, sideways swings it
-export function GripperStick({ arm, disabled, width }: { arm: Arm; disabled: boolean; width: number }) {
+// what rolling each wheel up does
+const UP_MEANS: Record<JointKey, string> = { base: 'left', shoulder: 'up', elbow: 'up', wrist: 'up', roll: 'twist' }
+
+const LEFT: JointKey[] = ['base', 'shoulder', 'elbow']
+const RIGHT: JointKey[] = ['wrist', 'roll']
+const cardWidth = (wheels: number, extra = 0) => wheels * (WHEEL_W + 8) + (wheels - 1) * GAP + extra + PAD * 2
+export const ARM_LEFT_W = cardWidth(LEFT.length)
+export const ARM_RIGHT_W = cardWidth(RIGHT.length, GAP + SIDE_COLUMN_W)
+
+function Wheels({ arm, keys, disabled }: { arm: Arm; keys: JointKey[]; disabled: boolean }) {
   return (
-    <Glass position="absolute" l={16} b={16} w={width} px="4" pt="3" pb="4" gap="2" items="center" rounded="2xl" bg={GLASS_LIGHT} borderColor={ARM_BORDER}>
-      <View self="flex-start">
-        <Text fontSize="xs" fontWeight="600" letterSpacing={1} textTransform="uppercase" color="brand-300">
-          Gripper
-        </Text>
-      </View>
-      <View w={188} h={188}>
-        <Joystick width={188} height={188} knob={64} axis="both" label="Move the gripper: up pushes it out, down pulls it in, sideways swings it" disabled={disabled} onMove={arm.setStick} />
-        <EdgeLabel t={8} l={0} r={0}>
-          OUT
-        </EdgeLabel>
-        <EdgeLabel b={8} l={0} r={0}>
-          IN
-        </EdgeLabel>
-        <EdgeLabel l={10} t={86}>
-          L
-        </EdgeLabel>
-        <EdgeLabel r={10} t={86}>
-          R
-        </EdgeLabel>
-      </View>
+    <>
+      {keys.map((key) => {
+        const joint = JOINTS.find((j) => j.key === key)!
+        return (
+          <ThumbWheel
+            key={key}
+            label={joint.label}
+            value={arm.angles ? arm.angles[key] : null}
+            min={joint.min}
+            max={joint.max}
+            upMeans={UP_MEANS[key]}
+            disabled={disabled}
+            onChange={(deg) => arm.turn(key, deg)}
+          />
+        )
+      })}
+    </>
+  )
+}
+
+// base, shoulder and elbow
+export function ArmWheelsLeft({ arm, disabled }: { arm: Arm; disabled: boolean }) {
+  return (
+    <Glass position="absolute" l={16} b={16} flexDirection="row" gap={GAP} p={PAD} rounded="2xl" bg={GLASS_LIGHT} borderColor={ARM_BORDER}>
+      <Wheels arm={arm} keys={LEFT} disabled={disabled} />
     </Glass>
   )
 }
 
-// lift, grip, wrist and rest
-export function ArmSide({ arm, disabled, width }: { arm: Arm; disabled: boolean; width: number }) {
+// wrist and roll, the gripper and Rest
+export function ArmWheelsRight({ arm, disabled }: { arm: Arm; disabled: boolean }) {
   const closed = arm.grip === 'closed'
   const gripLabel = arm.grip === null ? 'Grip' : closed ? 'Closed' : 'Open'
   const gripHint = arm.grip === null ? 'tap to close' : closed ? 'tap to open' : 'tap to grab'
   return (
-    <Glass position="absolute" r={16} b={16} w={width} px="4" pt="3" pb="4" gap="3" rounded="2xl" bg={GLASS_LIGHT} borderColor={ARM_BORDER} flexDirection="row">
-      <YStack items="center" gap="2">
-        <Text fontSize="xs" fontWeight="600" letterSpacing={1} textTransform="uppercase" color="brand-300">
-          Lift
-        </Text>
-        <View w={76} h={188}>
-          <Joystick width={76} height={188} knob={60} axis="y" label="Lift the gripper" disabled={disabled} onMove={(_, y) => arm.setLift(y)} />
-          <EdgeLabel t={8} l={0} r={0}>
-            UP
-          </EdgeLabel>
-          <EdgeLabel b={8} l={0} r={0}>
-            DOWN
-          </EdgeLabel>
-        </View>
-      </YStack>
-      <YStack flex={1} gap="2" pt="5" opacity={disabled ? 0.5 : 1}>
+    <Glass position="absolute" r={16} b={16} flexDirection="row" gap={GAP} p={PAD} rounded="2xl" bg={GLASS_LIGHT} borderColor={ARM_BORDER}>
+      <Wheels arm={arm} keys={RIGHT} disabled={disabled} />
+      <YStack w={SIDE_COLUMN_W} gap="2" pt="5" opacity={disabled ? 0.5 : 1}>
         <YStack
           h={64}
           items="center"
@@ -80,44 +80,15 @@ export function ArmSide({ arm, disabled, width }: { arm: Arm; disabled: boolean;
             {gripHint}
           </Text>
         </YStack>
-        <PanelTitle>Wrist</PanelTitle>
-        <XStack gap="1.5">
-          <HoldButton label="Hold to tilt the wrist up" disabled={disabled} onHold={(held) => arm.setWrist(1, held)} up />
-          <HoldButton label="Hold to tilt the wrist down" disabled={disabled} onHold={(held) => arm.setWrist(-1, held)} />
-        </XStack>
-        <XStack h={44} items="center" justify="center" rounded="lg" borderWidth={1} borderColor="surface-700" role="button" onPress={disabled ? undefined : arm.rest}>
+        <XStack h={48} items="center" justify="center" rounded="lg" borderWidth={1} borderColor="surface-700" role="button" onPress={disabled ? undefined : arm.rest}>
           <Text fontSize="sm" fontWeight="600" color="white">
             Rest
           </Text>
         </XStack>
+        <Text fontSize={11} lineHeight={1.35} color="surface-300">
+          {arm.angles ? 'Roll a wheel: the joint follows it, and stops short of the body and floor.' : 'Reading where the arm is…'}
+        </Text>
       </YStack>
     </Glass>
-  )
-}
-
-function HoldButton({ label, onHold, disabled, up }: { label: string; onHold: (held: boolean) => void; disabled: boolean; up?: boolean }) {
-  return (
-    <View
-      flex={1}
-      h={44}
-      items="center"
-      justify="center"
-      rounded="lg"
-      bg="surface-800 press:brand-700"
-      role="button"
-      aria-label={label}
-      onPressIn={disabled ? undefined : () => onHold(true)}
-      onPressOut={() => onHold(false)}
-    >
-      <CaretIcon color={colorTokens['surface-50']} up={up} />
-    </View>
-  )
-}
-
-function EdgeLabel({ children, ...pos }: { children: string; t?: number; b?: number; l?: number; r?: number }) {
-  return (
-    <Text position="absolute" {...pos} text={pos.l !== undefined && pos.r !== undefined ? 'center' : undefined} fontSize={11} fontWeight="600" color="surface-300" pointerEvents="none">
-      {children}
-    </Text>
   )
 }

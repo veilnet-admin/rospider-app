@@ -7,8 +7,8 @@
   (`commands.ts`), one robot's session (`session.ts`), the fleet (`fleet.ts`, `fleetStore.ts`,
   `fleetStorage.ts`), the React glue (`FleetProvider.tsx`), the add checks (`probe.ts`) and
   readings (`telemetry.ts`).
-- `src/motion/`: pure input shaping (`shaping.ts`), the arm target (`armTarget.ts`) and the arm
-  loop (`armDriver.ts`).
+- `src/motion/`: pure input shaping (`shaping.ts`), and the arm's joints (`armJoints.ts`: its
+  kinematics, the safe-pose check and the follower the thumbwheels drive).
 - `src/navigation.ts`: where the app goes (open, switch, back to the fleet).
 - `src/components/fleet/`, `src/components/drive/`: the fleet cards and the Drive overlays;
   `src/hooks/`, `src/components/`: shared hooks and UI building blocks.
@@ -47,14 +47,15 @@ differently: switching uninstalls the other and clears its saved robots.
 |---|---|---|
 | Connection | `src/ros/` but `profiles.ts` | `src/ros/__tests__/` |
 | Profiles | `src/ros/profiles.ts` | `src/ros/__tests__/profiles.test.ts` |
-| Motion | `src/motion/`, `src/hooks/useArmControl.ts`, `src/app/robot/[id]/drive.tsx` | `src/motion/__tests__/` |
+| Motion | `src/motion/`, `src/hooks/useArmJoints.ts`, `src/app/robot/[id]/drive.tsx` | `src/motion/__tests__/` |
 | Screens | `src/app/`, `src/components/`, `src/navigation.ts`, `src/hooks/usePalette.ts` | typecheck, on-device run |
 
 ## Baseline
 
-Arm step response on the spider: hold a fixed pad input for 2 s, record `servo_states` at full
-rate, report lag to first motion, overshoot past the commanded target, and settle time. A move of
-more than 20% is dramatic.
+Arm response on the spider: turn one wheel a fixed amount, record the servo moves sent and
+`servo_states` at full rate, report the moves' count and spacing, the speed asked, and whether
+the joint ends where the wheel points. A move of more than 20% is dramatic. (`servo_states`
+echoes commands, so a physical overshoot cannot be measured from it.)
 
 ## On-device run
 

@@ -17,6 +17,9 @@ const STANCE_POSE: Record<Stance, string> = {
 
 // the Spider's arm: servo ids and pulses
 export const ARM = {
+  // the pulse the robot last sent each servo, kept by its controller: no bus read
+  statesTopic: '/controller_manager/servo_states',
+  statesType: 'servo_controller_msgs/msg/ServoStateList',
   joints: [19, 20, 21, 22, 23],
   gripperId: 24,
   gripperOpen: 700,
@@ -51,12 +54,6 @@ export type Imu = { orientation: Quaternion }
 export type Odometry = { pose: { pose: { position: { x: number; y: number }; orientation: Quaternion } } }
 export type ServoState = { id: number; goal: number; position: number; error: number; voltage: number }
 export type ServoStateList = { servo_state: ServoState[] }
-export type ArmPose = {
-  success: boolean
-  solution: boolean
-  pose: { position: { x: number; y: number; z: number }; orientation: Quaternion }
-}
-export type ArmSolution = { success: boolean; pulse: number[] }
 
 export function createRobot(bridge: BridgeLike, profile: Profile) {
   const call = <T = any>(service: string, args: object = {}) => bridge.callService<T>(service, args)
@@ -132,17 +129,6 @@ export function createRobot(bridge: BridgeLike, profile: Profile) {
 
     // cheapest round trip through rosbridge, for latency
     ping: (timeoutMs: number) => bridge.callService('/rosapi/get_time', {}, timeoutMs),
-
-    // the arm's IK only computes joint pulses; the caller drives the servos
-    getArmPose: () => call<ArmPose>('/arm_kinematics/get_current_pose'),
-    solveArmPose: (position: [number, number, number], pitchDeg: number) =>
-      call<ArmSolution>('/arm_kinematics/set_pose_target', {
-        position,
-        pitch: pitchDeg,
-        pitch_range: [-50, 50],
-        resolution: 1,
-        duration: 1,
-      }),
   }
 }
 
@@ -157,8 +143,4 @@ export function rollPitchYaw(q: Quaternion) {
   const sinp = 2 * (q.w * q.y - q.z * q.x)
   const pitch = Math.abs(sinp) >= 1 ? (Math.sign(sinp) * Math.PI) / 2 : Math.asin(sinp)
   return { roll, pitch, yaw: yawFromQuaternion(q) }
-}
-
-export function pitchDegrees(q: Quaternion) {
-  return (rollPitchYaw(q).pitch * 180) / Math.PI
 }
