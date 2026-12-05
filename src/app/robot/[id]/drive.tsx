@@ -17,8 +17,7 @@ import { useArmJoints } from "@/hooks/useArmJoints";
 import type { Gait, Stance } from "@/ros/commands";
 import { useRobot, useSessionState, useVslamState } from "@/ros/FleetProvider";
 import { controlsBlocked } from "@/ros/session";
-import type { VslamStats } from "../../../../modules/vslam";
-import { NativeVslamMapView } from "../../../../modules/vslam";
+import { NativeVslamMapView, type VslamStats } from "../../../../modules/vslam";
 import { colorTokens } from "@/theme/palettes";
 import { DriveShaper, sameCommand, ZERO, type Command } from "@/motion/shaping";
 
@@ -50,10 +49,12 @@ export default function Drive() {
   const [depth, setDepth] = useState(false);
   // the depth stream failed to load: the switch says so until it is tried again
   const [depthMissing, setDepthMissing] = useState(false);
-  const [follow, setFollow] = useState(true);
+  const [followForId, setFollowForId] = useState<{ id: string; follow: boolean }>({ id: session.entry.id, follow: true });
+  const follow = followForId.id === session.entry.id ? followForId.follow : true;
+  const setFollow = (next: boolean) => setFollowForId({ id: session.entry.id, follow: next });
   const [showPip, setShowPip] = useState(true);
   const [mapsOpen, setMapsOpen] = useState(false);
-  const [dismissedLoopAt, setDismissedLoopAt] = useState<number | null>(null);
+  const [mapsBusy, setMapsBusy] = useState(false);
   const [speed, setSpeed] = useState<Speed>("normal");
   const [gait, setGait] = useState<Gait>("tripod");
   const [stance, setStance] = useState<Stance>("middle");
@@ -135,7 +136,7 @@ export default function Drive() {
   const switchFeed = (next: Feed) => {
     setFeed(next);
     if (next === "map") {
-      if (!vslam.running && vslam.stats.status === "idle" && state.status === "connected") {
+      if (vslam.available && !vslam.running && vslam.stats.status === "idle" && state.status === "connected") {
         session.vslam.start();
       }
     } else {
@@ -143,14 +144,8 @@ export default function Drive() {
     }
   };
 
-  // Briefly celebrate a newly closed loop
-  const loopToast = vslam.lastLoopClosedAt !== null && vslam.lastLoopClosedAt !== dismissedLoopAt;
-  useEffect(() => {
-    const at = vslam.lastLoopClosedAt;
-    if (!at) return;
-    const timer = setTimeout(() => setDismissedLoopAt(at), 3500);
-    return () => clearTimeout(timer);
-  }, [vslam.lastLoopClosedAt]);
+  // Controller auto-clears lastLoopClosedAt after 3.5 s so render stays pure and robot switches never flash stale toasts
+  const loopToast = vslam.lastLoopClosedAt !== null;
 
   const rgb = feed === "rgb";
   const isMap = feed === "map";
@@ -254,6 +249,7 @@ export default function Drive() {
             follow={follow}
             showPip={showPip}
             mapsOpen={mapsOpen}
+            busy={mapsBusy}
             onToggleRun={() => (vslam.running ? session.vslam.pause() : session.vslam.start())}
             onReset={() => session.vslam.reset()}
             onFollow={() => setFollow(true)}
@@ -278,7 +274,14 @@ export default function Drive() {
         {isMap && showPip && !mapsOpen ? <VslamCameraPip session={session} /> : null}
       </YStack>
 
-      {isMap && mapsOpen ? <SavedMapsDrawer session={session} onClose={() => setMapsOpen(false)} /> : null}
+      {isMap && mapsOpen ? (
+        <SavedMapsDrawer
+          key={session.entry.id}
+          session={session}
+          onBusyChange={setMapsBusy}
+          onClose={() => setMapsOpen(false)}
+        />
+      ) : null}
 
       {armMode ? (
         <>
@@ -369,7 +372,7 @@ function StatusStrip({ command, showSpeeds, pose }: { command: Command; showSpee
   if (!showSpeeds) return null;
 
   return (
-    <XStack theme="dark" items="center" gap="3.5" h={40} px="3.5" rounded="lg" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
+    <XStack theme="dark" items="center" gap={pose ? "2.5" : "3.5"} h={40} px="3" rounded="lg" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
       <Readout label="vx" value={command.vx.toFixed(2)} />
       <Readout label="vy" value={command.vy.toFixed(2)} />
       <Readout label="ωz" value={command.wz.toFixed(2)} />

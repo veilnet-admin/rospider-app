@@ -1,20 +1,23 @@
-import { PROFILES } from '../profiles'
-import { RobotSession } from '../session'
-import type { BridgeLike, BridgeStatus } from '../rosbridge'
-import { VslamController, buildVslamConfig, type VslamNativeLike } from '../vslam'
 import { EMPTY_VSLAM_STATS, type SavedMapMeta, type VslamStartConfig, type VslamStats } from '../../../modules/vslam'
+import { Fleet } from '../fleet'
+import { PROFILES } from '../profiles'
+import type { BridgeLike, BridgeStatus } from '../rosbridge'
+import { RobotSession } from '../session'
+import { VslamController, buildVslamConfig, formatVoxelCount, type VslamNativeLike } from '../vslam'
 
-function makeFakeNative() {
+function makeFakeNative(available = true) {
   const calls: string[] = []
   let lastConfig: VslamStartConfig | null = null
   let stats: VslamStats = { ...EMPTY_VSLAM_STATS }
   const maps: SavedMapMeta[] = []
+  let failLoad = false
 
   const bridge: VslamNativeLike = {
+    available,
     start: (cfg) => {
       calls.push(`start:${cfg.robotId}`)
       lastConfig = cfg
-      stats = { ...stats, status: 'tracking', fps: 9.2, voxelCount: 1200, keyframeCount: 3 }
+      stats = { ...stats, status: 'tracking', fps: 9.2, voxelCount: 1200, keyframeCount: 3, visualInliers: 42 }
     },
     pause: (id) => {
       calls.push(`pause:${id}`)
@@ -44,6 +47,7 @@ function makeFakeNative() {
       return m
     },
     loadMap: async (_id, mapId) => {
+      if (failLoad) throw new Error('corrupt file')
       const found = maps.find((m) => m.id === mapId)
       if (!found) return false
       stats = { ...stats, status: 'paused', voxelCount: found.voxelCount, keyframeCount: found.keyframeCount }
@@ -55,13 +59,22 @@ function makeFakeNative() {
     },
     exportPly: async (_id, mapId, baseName) => `Downloads/ROSpider/${baseName}_${mapId ?? 'live'}.ply`,
   }
-  return { bridge, calls, getLastConfig: () => lastConfig, setStats: (s: VslamStats) => { stats = s } }
+  return {
+    bridge,
+    calls,
+    getLastConfig: () => lastConfig,
+    setStats: (s: VslamStats) => { stats = s },
+    setFailLoad: (v: boolean) => { failLoad = v },
+  }
 }
 
-function makeFakeBridge(): BridgeLike {
+function makeRecordingBridge() {
   let status: BridgeStatus = 'idle'
   const listeners = new Set<(s: BridgeStatus) => void>()
-  return {
+  const published: string[] = []
+  const subscribed: string[] = []
+  const serviceCalls: string[] = []
+  const bridge: BridgeLike = {
     autoReconnect: true,
     getStatus: () => status,
     onStatus: (l) => {
@@ -76,10 +89,20 @@ function makeFakeBridge(): BridgeLike {
     disconnect: () => {
       status = 'idle'
     },
-    publish: () => true,
-    subscribe: () => () => {},
-    callService: async <T,>() => ({}) as T,
+    publish: (topic) => {
+      published.push(topic)
+      return true
+    },
+    subscribe: (topic) => {
+      subscribed.push(topic)
+      return () => {}
+    },
+    callService: async <T,>(service: string) => {
+      serviceCalls.push(service)
+      return {} as T
+    },
   }
+  return { bridge, published, subscribed, serviceCalls }
 }
 
 const ROVER_ENTRY = {
@@ -87,6 +110,15 @@ const ROVER_ENTRY = {
   name: 'ROSOrin',
   type: 'rosorin-mecanum' as const,
   host: '192.168.4.186',
+  bridgePort: 9090,
+  videoPort: 8080,
+}
+
+const SPIDER_ENTRY = {
+  id: 'spider-1',
+  name: 'Spider',
+  type: 'spider' as const,
+  host: '192.168.4.9',
   bridgePort: 9090,
   videoPort: 8080,
 }
@@ -100,9 +132,8 @@ describe('VslamController', () => {
     jest.useRealTimers()
   })
 
-  it('builds a dedicated rosbridge config from robot entry and profile', () => {
-    const cfg = buildVslamConfig(ROVER_ENTRY, PROFILES['rosorin-mecanum'])
-    expect(cfg).toMatchObject({
+  it('builds a dedicated rosbridge config for both ROSOrin and Spider profiles', () => {
+    expect(buildVslamConfig(ROVER_ENTRY, PROFILES['rosorin-mecanum'])).toMatchObject({
       robotId: 'rover-1',
       robotType: 'rosorin-mecanum',
       wsUrl: 'ws://192.168.4.186:9090',
@@ -113,9 +144,25 @@ describe('VslamController', () => {
       odomTopic: '/odom',
       imuTopic: '/imu',
     })
+    expect(buildVslamConfig(SPIDER_ENTRY, PROFILES.spider)).toMatchObject({
+      robotId: 'spider-1',
+      robotType: 'spider',
+      wsUrl: 'ws://192.168.4.9:9090',
+      rgbTopic: '/depth_cam/rgb/image_raw',
+      depthTopic: '/depth_cam/depth/image_raw',
+      rgbInfoTopic: '/depth_cam/rgb/camera_info',
+      depthInfoTopic: '/depth_cam/depth/camera_info',
+    })
   })
 
-  it('starts, polls live stats, pauses, resets, and disposes cleanly', () => {
+  it('formats voxel counts compactly', () => {
+    expect(formatVoxelCount(0)).toBe('0')
+    expect(formatVoxelCount(999)).toBe('999')
+    expect(formatVoxelCount(1250)).toBe('1.3k')
+    expect(formatVoxelCount(23400)).toBe('23.4k')
+  })
+
+  it('starts, polls live stats and visualInliers, edge-triggers loop closure once, pauses, resets, and disposes', () => {
     const fake = makeFakeNative()
     const ctrl = new VslamController(ROVER_ENTRY, PROFILES['rosorin-mecanum'], fake.bridge)
 
@@ -125,23 +172,50 @@ describe('VslamController', () => {
     expect(ctrl.getState().stats.voxelCount).toBe(1200)
     expect(fake.getLastConfig()?.wsUrl).toBe('ws://192.168.4.186:9090')
 
-    fake.setStats({ ...ctrl.getState().stats, voxelCount: 4500, loopCount: 1, loopJustClosed: true })
-    jest.advanceTimersByTime(300)
-    expect(ctrl.getState().stats.voxelCount).toBe(4500)
-    expect(ctrl.getState().stats.loopCount).toBe(1)
+    // visualInliers change alone must publish an update
+    fake.setStats({ ...ctrl.getState().stats, visualInliers: 88 })
+    jest.advanceTimersByTime(250)
+    expect(ctrl.getState().stats.visualInliers).toBe(88)
+
+    // Loop count increment bumps lastLoopClosedAt once, not on subsequent identical polls
+    fake.setStats({ ...ctrl.getState().stats, voxelCount: 4500, loopCount: 1 })
+    jest.advanceTimersByTime(250)
+    const firstLoopAt = ctrl.getState().lastLoopClosedAt
+    expect(firstLoopAt).not.toBeNull()
+
+    jest.advanceTimersByTime(500)
+    expect(ctrl.getState().lastLoopClosedAt).toBe(firstLoopAt)
+    // Auto-clears after 3.5 s so switching robots never flashes a stale toast
+    jest.advanceTimersByTime(3100)
+    expect(ctrl.getState().lastLoopClosedAt).toBeNull()
 
     ctrl.pause()
     expect(ctrl.getState().running).toBe(false)
     expect(ctrl.getState().stats.status).toBe('paused')
+    // Calling pause again while already paused is a no-op
+    const pauseCallsBefore = fake.calls.filter((c) => c.startsWith('pause:')).length
+    ctrl.pause()
+    expect(fake.calls.filter((c) => c.startsWith('pause:')).length).toBe(pauseCallsBefore)
 
     ctrl.reset()
     expect(ctrl.getState().stats.voxelCount).toBe(0)
+    expect(ctrl.getState().lastLoopClosedAt).toBeNull()
 
     ctrl.dispose()
     expect(fake.calls).toContain('stop:rover-1')
   })
 
-  it('saves, lists, loads, exports PLY, and deletes named maps', async () => {
+  it('stays idle and starts no polling timer when native VSLAM is unavailable', () => {
+    const fake = makeFakeNative(false)
+    const ctrl = new VslamController(ROVER_ENTRY, PROFILES['rosorin-mecanum'], fake.bridge)
+    expect(ctrl.getState().available).toBe(false)
+    ctrl.start()
+    expect(ctrl.getState().running).toBe(false)
+    expect(fake.calls).toHaveLength(0)
+    ctrl.dispose()
+  })
+
+  it('saves, lists, loads, exports PLY, deletes maps, and reconciles running state on failed loadMap', async () => {
     const fake = makeFakeNative()
     const ctrl = new VslamController(ROVER_ENTRY, PROFILES['rosorin-mecanum'], fake.bridge)
     ctrl.start()
@@ -153,25 +227,45 @@ describe('VslamController', () => {
     const plyPath = await ctrl.exportPly(saved.id, saved.name)
     expect(plyPath).toContain('.ply')
 
-    ctrl.reset()
-    expect(ctrl.getState().stats.voxelCount).toBe(0)
+    // Missing mapId reconciles running -> false cleanly instead of leaving stale running: true
+    expect(await ctrl.loadMap('missing-id')).toBe(false)
+    expect(ctrl.getState().running).toBe(false)
+
+    // Throwing loadMap also reconciles running -> false
+    ctrl.start()
+    fake.setFailLoad(true)
+    await expect(ctrl.loadMap(saved.id)).rejects.toThrow('corrupt file')
+    expect(ctrl.getState().running).toBe(false)
+    fake.setFailLoad(false)
 
     const ok = await ctrl.loadMap(saved.id)
     expect(ok).toBe(true)
-    expect(ctrl.getState().running).toBe(false)
     expect(ctrl.getState().stats.voxelCount).toBe(1200)
 
     await ctrl.deleteMap(saved.id)
     expect(ctrl.getState().savedMaps).toHaveLength(0)
+
     ctrl.dispose()
+    await expect(ctrl.saveMap('After Dispose')).rejects.toThrow(/closed/)
+    await expect(ctrl.exportPly(null, 'After Dispose')).rejects.toThrow(/closed/)
   })
 
-  it('pauses on session.pause() and stops on session.dispose() without touching the control bridge', () => {
+  it('pauses on session.pause() and stops on session.dispose() without touching the control RosBridge', () => {
     const fake = makeFakeNative()
-    const session = new RobotSession(ROVER_ENTRY, makeFakeBridge, { vslamNative: fake.bridge })
+    const rec = makeRecordingBridge()
+    const session = new RobotSession(ROVER_ENTRY, () => rec.bridge, { vslamNative: fake.bridge })
     session.start()
+
+    const pubBefore = rec.published.length
+    const subBefore = rec.subscribed.length
+    const svcBefore = rec.serviceCalls.length
+
     session.vslam.start()
-    expect(session.vslam.getState().running).toBe(true)
+    jest.advanceTimersByTime(500)
+    // VSLAM must never publish, subscribe, or call services on the control bridge
+    expect(rec.published.length).toBe(pubBefore)
+    expect(rec.subscribed.length).toBe(subBefore)
+    expect(rec.serviceCalls.length).toBe(svcBefore)
 
     session.pause()
     expect(session.vslam.getState().running).toBe(false)
@@ -179,5 +273,22 @@ describe('VslamController', () => {
 
     session.dispose()
     expect(fake.calls).toContain('stop:rover-1')
+  })
+
+  it('propagates Fleet.pauseAll() and Fleet.remove() to VSLAM lifecycle', () => {
+    const rec = makeRecordingBridge()
+    const fleet = new Fleet({
+      load: () => [ROVER_ENTRY],
+      save: () => {},
+      makeBridge: () => rec.bridge,
+    })
+    fleet.start()
+    const session = fleet.session(ROVER_ENTRY.id)
+    expect(session).toBeDefined()
+    // Calling pauseAll and remove never throws even when native VSLAM is unavailable in Jest
+    fleet.pauseAll()
+    fleet.remove(ROVER_ENTRY.id)
+    expect(fleet.session(ROVER_ENTRY.id)).toBeUndefined()
+    fleet.dispose()
   })
 })

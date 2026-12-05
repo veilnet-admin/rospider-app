@@ -27,7 +27,7 @@
 |---|---|
 | check | `pnpm exec tsc --noEmit && pnpm expo lint` |
 | vulncheck | `pnpm audit --prod` |
-| area tests | `pnpm test -- <path>` |
+| area tests | `pnpm test -- <path>` (C++ VSLAM host test: `g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror modules/vslam/cpp/{cbor_ros,frontend,map_backend,vslam_engine,vslam_test}.cpp -o /tmp/vslam_test && /tmp/vslam_test`) |
 | full suite | `pnpm test` |
 | end-to-end | none automated: on-device run against the robots (below) |
 | red | run the new test before its code: `pnpm test -- <file>`; a red run is a failing assertion, not a compile error |
@@ -63,8 +63,9 @@ echoes commands, so a physical overshoot cannot be measured from it.)
 
 ## On-device run
 
-Add both robots, check both cameras on the dashboard, drive each, STOP ALL, drop the Wi-Fi to see
-offline and recovery, and exercise the spider's arm.
+Add both robots, check both cameras on the dashboard, drive each, switch Drive `Feed` to `Map` to
+verify live 3D VSLAM tracking, loop closure, map save/load and `.ply` export, STOP ALL, drop the
+Wi-Fi to see offline and recovery, and exercise the spider's arm.
 
 ## CI/CD
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ScrollView, TextInput } from 'react-native'
 import { Text, View, XStack, YStack } from 'tamagui'
 
@@ -12,6 +12,7 @@ import { colorTokens } from '@/theme/palettes'
 
 type Props = {
   session: RobotSession
+  onBusyChange?: (busy: boolean) => void
   onClose: () => void
 }
 
@@ -21,67 +22,96 @@ function formatSavedTime(ms: number) {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-export function SavedMapsDrawer({ session, onClose }: Props) {
+export function SavedMapsDrawer({ session, onBusyChange, onClose }: Props) {
   const vslam = useVslamState(session)
-  const [name, setName] = useState(`${session.entry.name} Map`)
+  const defaultName = `${session.entry.name} Map`
+  const [name, setName] = useState(defaultName)
   const [busy, setBusy] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null)
+  const mounted = useRef(true)
 
   useEffect(() => {
+    mounted.current = true
     session.vslam.refreshMaps().catch(() => {})
-  }, [session])
+    return () => {
+      mounted.current = false
+      onBusyChange?.(false)
+    }
+  }, [session, onBusyChange])
 
-  const notify = (text: string, error = false) => setMessage({ text, error })
+  useEffect(() => {
+    if (!confirmDeleteId) return
+    const timer = setTimeout(() => setConfirmDeleteId(null), 3000)
+    return () => clearTimeout(timer)
+  }, [confirmDeleteId])
+
+  const updateBusy = (next: boolean) => {
+    if (!mounted.current) return
+    setBusy(next)
+    onBusyChange?.(next)
+  }
+
+  const notify = (text: string, error = false) => {
+    if (mounted.current) setMessage({ text, error })
+  }
+
+  const resolvedName = () => name.trim() || defaultName
 
   const handleSave = async () => {
     if (busy) return
-    setBusy(true)
+    updateBusy(true)
     try {
-      const saved = await session.vslam.saveMap(name.trim() || `${session.entry.name} Map`)
+      const saved = await session.vslam.saveMap(resolvedName())
       notify(`Saved "${saved.name}" (${formatVoxelCount(saved.voxelCount)} voxels)`)
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Save failed', true)
     } finally {
-      setBusy(false)
+      updateBusy(false)
     }
   }
 
   const handleExport = async (mapId: string | null, baseName: string) => {
     if (busy) return
-    setBusy(true)
+    updateBusy(true)
     try {
-      const dest = await session.vslam.exportPly(mapId, baseName)
+      const dest = await session.vslam.exportPly(mapId, baseName.trim() || defaultName)
       notify(`Exported ${dest}`)
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Export failed', true)
     } finally {
-      setBusy(false)
+      updateBusy(false)
     }
   }
 
   const handleLoad = async (mapId: string, mapName: string) => {
     if (busy) return
-    setBusy(true)
+    updateBusy(true)
     try {
       const ok = await session.vslam.loadMap(mapId)
       notify(ok ? `Loaded "${mapName}"` : `Could not load "${mapName}"`, !ok)
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Load failed', true)
     } finally {
-      setBusy(false)
+      updateBusy(false)
     }
   }
 
   const handleDelete = async (mapId: string) => {
     if (busy) return
-    setBusy(true)
+    if (confirmDeleteId !== mapId) {
+      setConfirmDeleteId(mapId)
+      return
+    }
+    setConfirmDeleteId(null)
+    updateBusy(true)
     try {
       await session.vslam.deleteMap(mapId)
       notify('Map deleted')
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Delete failed', true)
     } finally {
-      setBusy(false)
+      updateBusy(false)
     }
   }
 
@@ -118,6 +148,7 @@ export function SavedMapsDrawer({ session, onClose }: Props) {
             onChangeText={setName}
             placeholder="Map name"
             placeholderTextColor={colorTokens['surface-500']}
+            editable={!busy}
             style={{
               flex: 1,
               height: 44,
@@ -139,6 +170,7 @@ export function SavedMapsDrawer({ session, onClose }: Props) {
             bg="accent-background"
             opacity={busy || vslam.stats.voxelCount === 0 ? 0.5 : 1}
             role="button"
+            aria-disabled={busy || vslam.stats.voxelCount === 0}
             onPress={busy || vslam.stats.voxelCount === 0 ? undefined : handleSave}
           >
             <Text fontSize="sm" fontWeight="600" color="accent-color">
@@ -154,7 +186,8 @@ export function SavedMapsDrawer({ session, onClose }: Props) {
           bg="rgba(255,255,255,0.09)"
           opacity={busy || vslam.stats.voxelCount === 0 ? 0.5 : 1}
           role="button"
-          onPress={busy || vslam.stats.voxelCount === 0 ? undefined : () => handleExport(null, name)}
+          aria-disabled={busy || vslam.stats.voxelCount === 0}
+          onPress={busy || vslam.stats.voxelCount === 0 ? undefined : () => handleExport(null, resolvedName())}
         >
           <Text fontSize="sm" fontWeight="600">
             Export Current as .PLY
@@ -170,41 +203,74 @@ export function SavedMapsDrawer({ session, onClose }: Props) {
             </Text>
           </YStack>
         ) : (
-          vslam.savedMaps.map((m) => (
-            <YStack key={m.id} p="3" gap="2" rounded="xl" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
-              <Text fontSize="base" fontWeight="600">
-                {m.name}
-              </Text>
-              <XStack gap="1.5" flexWrap="wrap">
-                <Mono fontSize="xs" opacity={0.68}>
-                  {formatVoxelCount(m.voxelCount)} voxels
-                </Mono>
-                <Text fontSize="xs" opacity={0.5}>
-                  ·
+          vslam.savedMaps.map((m) => {
+            const confirmingDel = confirmDeleteId === m.id
+            return (
+              <YStack key={m.id} p="3" gap="2" rounded="xl" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER} opacity={busy ? 0.55 : 1}>
+                <Text fontSize="base" fontWeight="600">
+                  {m.name}
                 </Text>
-                <Text fontSize="xs" opacity={0.68}>
-                  {formatSavedTime(m.savedAt)}
-                </Text>
-              </XStack>
-              <XStack gap="1.5" mt="1">
-                <View flex={1} h={36} items="center" justify="center" rounded="lg" bg="accent-background" role="button" onPress={() => handleLoad(m.id, m.name)}>
-                  <Text fontSize="xs" fontWeight="600" color="accent-color">
-                    Load
+                <XStack gap="1.5" flexWrap="wrap">
+                  <Mono fontSize="xs" opacity={0.68}>
+                    {formatVoxelCount(m.voxelCount)} voxels
+                  </Mono>
+                  <Text fontSize="xs" opacity={0.5}>
+                    ·
                   </Text>
-                </View>
-                <View flex={1} h={36} items="center" justify="center" rounded="lg" bg="rgba(255,255,255,0.10)" role="button" onPress={() => handleExport(m.id, m.name)}>
-                  <Text fontSize="xs" fontWeight="600">
-                    Export .PLY
+                  <Text fontSize="xs" opacity={0.68}>
+                    {formatSavedTime(m.savedAt)}
                   </Text>
-                </View>
-                <View h={36} px="3" items="center" justify="center" rounded="lg" bg="rgba(180,64,12,0.28)" role="button" onPress={() => handleDelete(m.id)}>
-                  <Text fontSize="xs" fontWeight="600" color="stop-300">
-                    Del
-                  </Text>
-                </View>
-              </XStack>
-            </YStack>
-          ))
+                </XStack>
+                <XStack gap="1.5" mt="1">
+                  <View
+                    flex={1}
+                    h={36}
+                    items="center"
+                    justify="center"
+                    rounded="lg"
+                    bg="accent-background"
+                    role="button"
+                    aria-disabled={busy}
+                    onPress={busy ? undefined : () => handleLoad(m.id, m.name)}
+                  >
+                    <Text fontSize="xs" fontWeight="600" color="accent-color">
+                      Load
+                    </Text>
+                  </View>
+                  <View
+                    flex={1}
+                    h={36}
+                    items="center"
+                    justify="center"
+                    rounded="lg"
+                    bg="rgba(255,255,255,0.10)"
+                    role="button"
+                    aria-disabled={busy}
+                    onPress={busy ? undefined : () => handleExport(m.id, m.name)}
+                  >
+                    <Text fontSize="xs" fontWeight="600">
+                      Export .PLY
+                    </Text>
+                  </View>
+                  <View
+                    h={36}
+                    px="3"
+                    items="center"
+                    justify="center"
+                    rounded="lg"
+                    bg={confirmingDel ? 'stop-700' : 'rgba(180,64,12,0.28)'}
+                    role="button"
+                    aria-disabled={busy}
+                    onPress={busy ? undefined : () => handleDelete(m.id)}
+                  >
+                    <Text fontSize="xs" fontWeight="600" color={confirmingDel ? 'white' : 'stop-300'}>
+                      {confirmingDel ? 'Confirm?' : 'Del'}
+                    </Text>
+                  </View>
+                </XStack>
+              </YStack>
+            )
+          })
         )}
       </ScrollView>
 

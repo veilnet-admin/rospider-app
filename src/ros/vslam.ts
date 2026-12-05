@@ -1,6 +1,7 @@
 import {
   EMPTY_VSLAM_STATS,
   VslamNativeBridge,
+  type NativeVslamModule,
   type SavedMapMeta,
   type VslamStartConfig,
   type VslamStats,
@@ -9,28 +10,19 @@ import {
 import type { RobotEntry } from './fleetStore'
 import type { Profile } from './profiles'
 
-export type VslamNativeLike = {
-  start(config: VslamStartConfig): void
-  pause(robotId: string): void
-  reset(robotId: string): void
-  stop(robotId: string): void
-  getStats(robotId: string): VslamStats
-  listMaps(): Promise<SavedMapMeta[]>
-  saveMap(robotId: string, name: string, robotType: string): Promise<SavedMapMeta>
-  loadMap(robotId: string, mapId: string): Promise<boolean>
-  deleteMap(mapId: string): Promise<void>
-  exportPly(robotId: string, mapId: string | null, baseName: string): Promise<string>
-}
+export type VslamNativeLike = NativeVslamModule
 
 export type VslamState = {
+  available: boolean
   running: boolean
   stats: VslamStats
   savedMaps: SavedMapMeta[]
-  // bumped whenever the native engine reports a newly closed loop
+  // bumped strictly when loopCount increments
   lastLoopClosedAt: number | null
 }
 
 export const INITIAL_VSLAM_STATE: VslamState = Object.freeze({
+  available: false,
   running: false,
   stats: EMPTY_VSLAM_STATS,
   savedMaps: [],
@@ -71,15 +63,17 @@ export class VslamController {
   private readonly entry: RobotEntry
   private readonly profile: Profile
   private readonly native: VslamNativeLike
-  private state: VslamState = INITIAL_VSLAM_STATE
+  private state: VslamState
   private listeners = new Set<() => void>()
   private pollTimer: ReturnType<typeof setInterval> | null = null
+  private loopToastTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
 
   constructor(entry: RobotEntry, profile: Profile, native: VslamNativeLike = VslamNativeBridge) {
     this.entry = entry
     this.profile = profile
     this.native = native
+    this.state = { ...INITIAL_VSLAM_STATE, available: native.available }
   }
 
   getState = () => this.state
@@ -92,7 +86,7 @@ export class VslamController {
   }
 
   start() {
-    if (this.disposed) return
+    if (this.disposed || !this.native.available) return
     this.native.start(buildVslamConfig(this.entry, this.profile))
     const stats = this.native.getStats(this.entry.id)
     this.set({ running: true, stats })
@@ -101,6 +95,7 @@ export class VslamController {
 
   pause() {
     if (this.disposed) return
+    if (!this.state.running && !this.pollTimer) return
     this.stopPolling()
     this.native.pause(this.entry.id)
     const stats = this.native.getStats(this.entry.id)
@@ -108,49 +103,66 @@ export class VslamController {
   }
 
   reset() {
-    if (this.disposed) return
+    if (this.disposed || !this.native.available) return
+    this.clearLoopToastTimer()
     this.native.reset(this.entry.id)
     const stats = this.native.getStats(this.entry.id)
     this.set({ stats, lastLoopClosedAt: null })
   }
 
   async refreshMaps() {
-    if (this.disposed) return
+    if (this.disposed || !this.native.available) return
     const savedMaps = await this.native.listMaps()
+    if (this.disposed) return
     this.set({ savedMaps })
   }
 
   async saveMap(name: string) {
+    if (this.disposed) throw new Error('Robot session closed')
     const meta = await this.native.saveMap(this.entry.id, name, this.entry.type)
+    if (this.disposed) return meta
     const savedMaps = await this.native.listMaps()
-    this.set({ savedMaps })
+    if (!this.disposed) this.set({ savedMaps })
     return meta
   }
 
   async loadMap(mapId: string) {
+    if (this.disposed || !this.native.available) return false
     this.stopPolling()
-    const ok = await this.native.loadMap(this.entry.id, mapId)
-    if (ok) {
+    this.clearLoopToastTimer()
+    try {
+      const ok = await this.native.loadMap(this.entry.id, mapId)
+      if (this.disposed) return false
       const stats = this.native.getStats(this.entry.id)
-      this.set({ running: false, stats })
+      this.set({ running: false, stats, lastLoopClosedAt: null })
+      return ok
+    } catch (e) {
+      if (!this.disposed) {
+        const stats = this.native.getStats(this.entry.id)
+        this.set({ running: false, stats })
+      }
+      throw e
     }
-    return ok
   }
 
   async deleteMap(mapId: string) {
+    if (this.disposed || !this.native.available) return
     await this.native.deleteMap(mapId)
+    if (this.disposed) return
     const savedMaps = await this.native.listMaps()
-    this.set({ savedMaps })
+    if (!this.disposed) this.set({ savedMaps })
   }
 
   exportPly(mapId: string | null, baseName: string) {
+    if (this.disposed) return Promise.reject(new Error('Robot session closed'))
     return this.native.exportPly(this.entry.id, mapId, baseName)
   }
 
   dispose() {
     if (this.disposed) return
     this.stopPolling()
-    this.native.stop(this.entry.id)
+    this.clearLoopToastTimer()
+    if (this.native.available) this.native.stop(this.entry.id)
     this.disposed = true
     this.listeners.clear()
   }
@@ -161,22 +173,30 @@ export class VslamController {
       if (this.disposed) return
       const next = this.native.getStats(this.entry.id)
       const prev = this.state.stats
-      const loopClosed = next.loopJustClosed || next.loopCount > prev.loopCount
+      const loopIncremented = next.loopCount > prev.loopCount
       if (
         next.status !== prev.status ||
         next.voxelCount !== prev.voxelCount ||
         next.keyframeCount !== prev.keyframeCount ||
         next.loopCount !== prev.loopCount ||
+        next.visualInliers !== prev.visualInliers ||
         Math.abs(next.fps - prev.fps) >= 0.2 ||
         Math.abs(next.x - prev.x) >= 0.01 ||
         Math.abs(next.y - prev.y) >= 0.01 ||
         Math.abs(next.yaw - prev.yaw) >= 0.02 ||
-        loopClosed
+        loopIncremented
       ) {
-        this.set({
-          stats: next,
-          lastLoopClosedAt: loopClosed ? Date.now() : this.state.lastLoopClosedAt,
-        })
+        const now = loopIncremented ? Date.now() : this.state.lastLoopClosedAt
+        this.set({ stats: next, lastLoopClosedAt: now })
+        if (loopIncremented) {
+          this.clearLoopToastTimer()
+          this.loopToastTimer = setTimeout(() => {
+            this.loopToastTimer = null
+            if (!this.disposed && this.state.lastLoopClosedAt === now) {
+              this.set({ lastLoopClosedAt: null })
+            }
+          }, 3500)
+        }
       }
     }, POLL_MS)
   }
@@ -184,6 +204,11 @@ export class VslamController {
   private stopPolling() {
     if (this.pollTimer) clearInterval(this.pollTimer)
     this.pollTimer = null
+  }
+
+  private clearLoopToastTimer() {
+    if (this.loopToastTimer) clearTimeout(this.loopToastTimer)
+    this.loopToastTimer = null
   }
 
   private set(patch: Partial<VslamState>) {
