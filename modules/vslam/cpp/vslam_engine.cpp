@@ -66,7 +66,7 @@ void VslamEngine::configure(const VslamConfig& cfg) {
     T_base_cam_ = SE3::opticalToBaseLink(cfg.camX, cfg.camY, cfg.camZ, cfg.camRoll, cfg.camPitch, cfg.camYaw);
   }
   if (backend_.keyframes().empty() && backend_.totalVoxels() == 0) {
-    backend_ = MapBackend(cfg_.voxelSizeM, static_cast<size_t>(std::max(1000, cfg_.maxVoxels)));
+    backend_.setVoxelConfig(cfg_.voxelSizeM, static_cast<size_t>(std::max(1000, cfg_.maxVoxels)));
   }
   backend_.setCameraExtrinsic(T_base_cam_);
 

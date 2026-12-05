@@ -69,6 +69,7 @@ class MapBackend {
   explicit MapBackend(float voxelSizeM = 0.025f, size_t maxVoxels = 400000);
 
   void reset();
+  void setVoxelConfig(float voxelSizeM, size_t maxVoxels);
   void setCameraExtrinsic(const SE3& T_base_cam);
 
   bool shouldInsertKeyframe(const SE3& T_world_base) const;

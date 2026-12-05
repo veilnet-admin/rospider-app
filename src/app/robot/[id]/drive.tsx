@@ -138,7 +138,7 @@ function DriveScreen({ session }: { session: RobotSession }) {
   const switchFeed = (next: Feed) => {
     setFeed(next);
     if (next === "map") {
-      if (vslam.available && !vslam.running && vslam.stats.status === "idle" && state.status === "connected") {
+      if (vslam.available && !vslam.running && !vslam.busy && vslam.stats.status === "idle" && state.status === "connected") {
         session.vslam.start();
       }
     } else {

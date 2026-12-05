@@ -49,6 +49,10 @@ bool readSE3(std::ifstream& f, SE3& T) {
 }  // namespace
 
 MapBackend::MapBackend(float voxelSizeM, size_t maxVoxels) {
+  setVoxelConfig(voxelSizeM, maxVoxels);
+}
+
+void MapBackend::setVoxelConfig(float voxelSizeM, size_t maxVoxels) {
   float safeSize = (std::isfinite(voxelSizeM) && voxelSizeM >= 0.005f && voxelSizeM <= 1.0f) ? voxelSizeM : 0.025f;
   voxelSizeM_ = safeSize;
   invVoxelSize_ = 1.0f / safeSize;

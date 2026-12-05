@@ -89,7 +89,7 @@ export class VslamController {
   }
 
   start() {
-    if (this.disposed || !this.native.available) return
+    if (this.disposed || !this.native.available || this.busyCount > 0) return
     this.native.start(buildVslamConfig(this.entry, this.profile))
     const stats = this.native.getStats(this.entry.id)
     this.set({ running: true, stats })
@@ -106,7 +106,7 @@ export class VslamController {
   }
 
   reset() {
-    if (this.disposed || !this.native.available) return
+    if (this.disposed || !this.native.available || this.busyCount > 0) return
     this.clearLoopToastTimer()
     this.native.reset(this.entry.id)
     const stats = this.native.getStats(this.entry.id)
@@ -136,8 +136,9 @@ export class VslamController {
     return this.withBusy(async () => {
       this.stopPolling()
       this.clearLoopToastTimer()
-      // Always pause the native engine before loading so a missing file or throw never leaves native running while TS thinks it is paused
+      // Always pause the native engine and update TS state immediately so nothing races while awaiting loadMap
       this.native.pause(this.entry.id)
+      this.set({ running: false, lastLoopClosedAt: null })
       try {
         const ok = await this.native.loadMap(this.entry.id, mapId)
         if (this.disposed) return false
