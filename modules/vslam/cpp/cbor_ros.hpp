@@ -1,0 +1,75 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "math3d.hpp"
+
+namespace vslam {
+
+struct RosImage {
+  double stampSec = 0.0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t step = 0;
+  std::string encoding;
+  std::vector<uint8_t> data;
+};
+
+struct RosCameraInfo {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  float fx = 0.0f;
+  float fy = 0.0f;
+  float cx = 0.0f;
+  float cy = 0.0f;
+};
+
+struct RosOdometry {
+  double stampSec = 0.0;
+  SE3 pose = SE3::identity();
+};
+
+struct RosImu {
+  double stampSec = 0.0;
+  Quatf orientation{};
+  Vec3f angularVelocity{};
+  Vec3f linearAcceleration{};
+};
+
+enum class ParsedTopicKind {
+  None,
+  RgbImage,
+  DepthImage,
+  CameraInfo,
+  Odometry,
+  Imu,
+};
+
+struct TopicNames {
+  std::string rgb;
+  std::string depth;
+  std::string rgbInfo;
+  std::string depthInfo;
+  std::string odom;
+  std::string imu;
+};
+
+struct ParsedMessage {
+  ParsedTopicKind kind = ParsedTopicKind::None;
+  std::string topic;
+  RosImage image;
+  RosCameraInfo cameraInfo;
+  RosOdometry odom;
+  RosImu imu;
+};
+
+// Parse a rosbridge binary CBOR WebSocket frame into a typed ROS message.
+bool parseRosbridgeCbor(const uint8_t* data, size_t len, const TopicNames& topics, ParsedMessage& out);
+
+// Parse a rosbridge JSON text WebSocket frame (for small messages like /odom, /imu, /camera_info).
+bool parseRosbridgeJson(const std::string& json, const TopicNames& topics, ParsedMessage& out);
+
+}  // namespace vslam
