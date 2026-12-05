@@ -308,7 +308,15 @@ function DriveScreen({ session }: { session: RobotSession }) {
         </Glass>
       )}
 
-      <YStack position="absolute" r={EDGE} b={EDGE} gap="2.5" items="flex-end" pointerEvents="box-none">
+      <YStack
+        position="absolute"
+        r={EDGE}
+        b={EDGE}
+        flexDirection={armMode ? "row" : "column"}
+        gap="2.5"
+        items="flex-end"
+        pointerEvents="box-none"
+      >
         {isMap && !mapsOpen ? <MapRecenterButton active={follow} onPress={() => setFollow(true)} /> : null}
         {armMode ? (
           <ArmWheelsRight arm={arm} disabled={blocked} />
