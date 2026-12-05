@@ -7,6 +7,10 @@ class VslamModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("RospiderVslam")
 
+    OnDestroy {
+      VslamSessionManager.destroyAll()
+    }
+
     Function("start") { cfg: Map<String, Any?> ->
       val parsed = VslamStartConfig(
         robotId = cfg["robotId"] as? String ?: "",
@@ -21,8 +25,8 @@ class VslamModule : Module() {
         minDepthM = (cfg["minDepthM"] as? Number)?.toFloat() ?: 0.15f,
         maxDepthM = (cfg["maxDepthM"] as? Number)?.toFloat() ?: 4.0f,
         camX = (cfg["camX"] as? Number)?.toFloat() ?: 0.0574f,
-        camY = (cfg["camY"] as? Number)?.toFloat() ?: 0.0f,
-        camZ = (cfg["camZ"] as? Number)?.toFloat() ?: 0.12f,
+        camY = (cfg["camY"] as? Number)?.toFloat() ?: 0.0001f,
+        camZ = (cfg["camZ"] as? Number)?.toFloat() ?: 0.1199f,
         camRoll = (cfg["camRoll"] as? Number)?.toFloat() ?: 0f,
         camPitch = (cfg["camPitch"] as? Number)?.toFloat() ?: 0f,
         camYaw = (cfg["camYaw"] as? Number)?.toFloat() ?: 0f,
@@ -36,10 +40,6 @@ class VslamModule : Module() {
       VslamSessionManager.pause(robotId)
     }
 
-    Function("pauseAll") {
-      VslamSessionManager.pauseAll()
-    }
-
     Function("reset") { robotId: String ->
       VslamSessionManager.reset(robotId)
     }
@@ -50,7 +50,7 @@ class VslamModule : Module() {
 
     Function("getStats") { robotId: String ->
       val session = VslamSessionManager.get(robotId)
-      val s = session?.getStats() ?: FloatArray(12)
+      val s = session?.getStats() ?: FloatArray(11)
       val statusStr = when (s[0].toInt()) {
         1 -> "tracking"
         2 -> "odom"
@@ -69,37 +69,17 @@ class VslamModule : Module() {
         "y" to s[8].toDouble(),
         "z" to s[9].toDouble(),
         "yaw" to s[10].toDouble(),
-        "loopJustClosed" to (s[11] > 0.5f),
       )
     }
 
     AsyncFunction("listMaps") {
       val ctx = appContext.reactContext ?: return@AsyncFunction emptyList<Map<String, Any>>()
-      VslamSessionManager.listMaps(ctx).map { m ->
-        mapOf(
-          "id" to m.id,
-          "name" to m.name,
-          "robotType" to m.robotType,
-          "voxelCount" to m.voxelCount,
-          "keyframeCount" to m.keyframeCount,
-          "loopCount" to m.loopCount,
-          "savedAt" to m.savedAt.toDouble(),
-        )
-      }
+      VslamSessionManager.listMaps(ctx).map { it.toMap() }
     }
 
     AsyncFunction("saveMap") { robotId: String, name: String, robotType: String ->
       val ctx = appContext.reactContext ?: throw IllegalStateException("No context")
-      val m = VslamSessionManager.saveMap(ctx, robotId, name, robotType)
-      mapOf(
-        "id" to m.id,
-        "name" to m.name,
-        "robotType" to m.robotType,
-        "voxelCount" to m.voxelCount,
-        "keyframeCount" to m.keyframeCount,
-        "loopCount" to m.loopCount,
-        "savedAt" to m.savedAt.toDouble(),
-      )
+      VslamSessionManager.saveMap(ctx, robotId, name, robotType).toMap()
     }
 
     AsyncFunction("loadMap") { robotId: String, mapId: String ->

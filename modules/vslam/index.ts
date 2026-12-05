@@ -16,7 +16,6 @@ export type VslamStats = {
   y: number
   z: number
   yaw: number
-  loopJustClosed: boolean
 }
 
 export type VslamStartConfig = {
@@ -67,13 +66,12 @@ export const EMPTY_VSLAM_STATS: VslamStats = {
   y: 0,
   z: 0,
   yaw: 0,
-  loopJustClosed: false,
 }
 
-type NativeVslamModule = {
+export type NativeVslamModule = {
+  readonly available: boolean
   start(config: VslamStartConfig): void
   pause(robotId: string): void
-  pauseAll(): void
   reset(robotId: string): void
   stop(robotId: string): void
   getStats(robotId: string): VslamStats
@@ -84,7 +82,9 @@ type NativeVslamModule = {
   exportPly(robotId: string, mapId: string | null, baseName: string): Promise<string>
 }
 
-const nativeModule = Platform.OS === 'android' ? requireOptionalNativeModule<NativeVslamModule>('RospiderVslam') : null
+type RawNativeVslam = Omit<NativeVslamModule, 'available'>
+
+const nativeModule = Platform.OS === 'android' ? requireOptionalNativeModule<RawNativeVslam>('RospiderVslam') : null
 
 export const vslamAvailable = nativeModule !== null
 
@@ -92,9 +92,9 @@ export const NativeVslamMapView: ComponentType<VslamMapViewProps> | null =
   nativeModule ? requireNativeView<VslamMapViewProps>('RospiderVslam') : null
 
 export const VslamNativeBridge: NativeVslamModule = {
+  available: vslamAvailable,
   start: (cfg) => nativeModule?.start(cfg),
   pause: (robotId) => nativeModule?.pause(robotId),
-  pauseAll: () => nativeModule?.pauseAll(),
   reset: (robotId) => nativeModule?.reset(robotId),
   stop: (robotId) => nativeModule?.stop(robotId),
   getStats: (robotId) => nativeModule?.getStats(robotId) ?? EMPTY_VSLAM_STATS,

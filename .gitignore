@@ -41,6 +41,8 @@ example
 # generated native folders
 /ios
 /android
+modules/*/android/build/
+modules/*/android/.cxx/
 
 # tamagui compiler output
 .tamagui/
