@@ -7,7 +7,15 @@ import { DepthSwitch } from "@/components/drive/DepthSwitch";
 import { LidarMini } from "@/components/drive/LidarMini";
 import { OtherCamera } from "@/components/drive/OtherCamera";
 import { SavedMapsDrawer } from "@/components/drive/SavedMapsDrawer";
-import { VslamBackgroundBadge, VslamCameraPip, VslamControlsRow } from "@/components/drive/VslamControls";
+import {
+  CameraSwitch,
+  MapRecenterButton,
+  MapsManagerButton,
+  VslamBackgroundBadge,
+  VslamCameraPip,
+  VslamMetricsStrip,
+  VslamTrackingControls,
+} from "@/components/drive/VslamControls";
 import { Joystick } from "@/components/Joystick";
 import { MjpegView } from "@/components/MjpegView";
 import { ChipGroup, Glass, GLASS, GLASS_BORDER, GLASS_LIGHT } from "@/components/Overlay";
@@ -230,7 +238,18 @@ function DriveScreen({ session }: { session: RobotSession }) {
               />
             </>
           ) : null}
-          {!isMap ? (
+          {isMap ? (
+            <>
+              <CameraSwitch on={showPip} onChange={setShowPip} />
+              <VslamTrackingControls
+                vslam={vslam}
+                busy={vslam.busy}
+                onToggleRun={() => (vslam.running ? session.vslam.pause() : session.vslam.start())}
+                onReset={() => session.vslam.reset()}
+              />
+              <MapsManagerButton open={mapsOpen} disabled={!vslam.available} onPress={() => setMapsOpen((o) => !o)} />
+            </>
+          ) : (
             <>
               <DepthSwitch
                 on={depth}
@@ -243,24 +262,9 @@ function DriveScreen({ session }: { session: RobotSession }) {
               />
               <VslamBackgroundBadge vslam={vslam} onOpenMap={() => switchFeed("map")} />
             </>
-          ) : null}
+          )}
         </XStack>
-        {isMap ? (
-          <VslamControlsRow
-            vslam={vslam}
-            follow={follow}
-            showPip={showPip}
-            mapsOpen={mapsOpen}
-            busy={vslam.busy}
-            onToggleRun={() => (vslam.running ? session.vslam.pause() : session.vslam.start())}
-            onReset={() => session.vslam.reset()}
-            onFollow={() => setFollow(true)}
-            onTogglePip={() => setShowPip((p) => !p)}
-            onToggleMaps={() => setMapsOpen((o) => !o)}
-          />
-        ) : (
-          <OtherCamera current={session} />
-        )}
+        {!isMap ? <OtherCamera current={session} /> : null}
         {isMap && loopToast ? (
           <XStack theme="dark" items="center" gap="2" px="3.5" py="2" rounded="xl" bg={GLASS} borderWidth={1} borderColor="ok-600">
             <View w={8} h={8} rounded="full" bg="ok-400" />
@@ -308,24 +312,28 @@ function DriveScreen({ session }: { session: RobotSession }) {
             />
           </Glass>
 
-          <Glass position="absolute" r={EDGE} b={EDGE} w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
-            <PanelTitle>Turn</PanelTitle>
-            <Joystick
-              width={TURN_CARD_W - 32}
-              height={88}
-              knob={64}
-              axis="x"
-              label="Turn control"
-              disabled={locked}
-              onMove={(x) => {
-                stick.current.turn = x;
-              }}
-            />
-          </Glass>
+          <YStack position="absolute" r={EDGE} b={EDGE} gap="2.5" items="flex-end" pointerEvents="box-none">
+            {isMap && !mapsOpen ? <MapRecenterButton active={follow} onPress={() => setFollow(true)} /> : null}
+            <Glass w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
+              <PanelTitle>Turn</PanelTitle>
+              <Joystick
+                width={TURN_CARD_W - 32}
+                height={88}
+                knob={64}
+                axis="x"
+                label="Turn control"
+                disabled={locked}
+                onMove={(x) => {
+                  stick.current.turn = x;
+                }}
+              />
+            </Glass>
+          </YStack>
         </>
       )}
 
       <YStack position="absolute" b={EDGE} l={EDGE * 2 + (armMode ? ARM_LEFT_W : MOVE_CARD_W)} r={EDGE * 2 + (armMode ? ARM_RIGHT_W : TURN_CARD_W)} items="center" gap="2" pointerEvents="box-none">
+        {isMap ? <VslamMetricsStrip vslam={vslam} /> : null}
         <StatusStrip command={command} showSpeeds={!armMode} pose={isMap ? vslam.stats : undefined} />
         {profile.arm ? <ControlsSwitch value={controls} onChange={switchControls} body={profile.body} /> : null}
       </YStack>

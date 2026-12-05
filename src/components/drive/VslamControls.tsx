@@ -1,48 +1,59 @@
 import { useEffect, useState } from 'react'
 import { Text, View, XStack, YStack } from 'tamagui'
 
+import { MapsIcon, PauseIcon, PlayIcon, ResetIcon, TargetIcon } from '@/components/icons'
 import { MjpegView } from '@/components/MjpegView'
 import { GLASS, GLASS_BORDER } from '@/components/Overlay'
 import { Mono } from '@/components/Panel'
 import { useSessionState, useVslamState } from '@/ros/FleetProvider'
 import { SMALL_STREAM, type RobotSession } from '@/ros/session'
 import { formatVoxelCount, type VslamState } from '@/ros/vslam'
+import { colorTokens } from '@/theme/palettes'
 
-type ControlsProps = {
-  vslam: VslamState
-  follow: boolean
-  showPip: boolean
-  mapsOpen: boolean
-  busy?: boolean
-  onToggleRun: () => void
-  onReset: () => void
-  onFollow: () => void
-  onTogglePip: () => void
-  onToggleMaps: () => void
+// Toggle switch matching DepthSwitch, for showing/hiding the live RGB PiP over the 3D map.
+export function CameraSwitch({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <XStack
+      theme="dark"
+      h={54}
+      items="center"
+      gap="2.5"
+      pl="2.5"
+      pr="3.5"
+      rounded="xl"
+      bg={GLASS}
+      borderWidth={1}
+      borderColor={on ? 'rgba(96,165,250,0.6)' : GLASS_BORDER}
+      role="switch"
+      aria-checked={on}
+      aria-label="Camera picture-in-picture"
+      onPress={() => onChange(!on)}
+    >
+      <XStack w={38} h={24} p={3} rounded="full" bg={on ? 'brand-600' : 'surface-700'} justify={on ? 'flex-end' : 'flex-start'}>
+        <View w={18} h={18} rounded="full" bg="white" />
+      </XStack>
+      <Text fontSize="sm" fontWeight="600">
+        Camera
+      </Text>
+    </XStack>
+  )
 }
 
-const STATUS_LABEL: Record<VslamState['stats']['status'], string> = {
-  idle: 'Idle',
-  tracking: 'Tracking',
-  odom: 'Odom',
-  paused: 'Paused',
-}
-
-export function VslamControlsRow({
+// Compact icon-only tracking controls (status indicator + play/pause icon + reset icon with two-tap confirm).
+export function VslamTrackingControls({
   vslam,
-  follow,
-  showPip,
-  mapsOpen,
   busy = false,
   onToggleRun,
   onReset,
-  onFollow,
-  onTogglePip,
-  onToggleMaps,
-}: ControlsProps) {
+}: {
+  vslam: VslamState
+  busy?: boolean
+  onToggleRun: () => void
+  onReset: () => void
+}) {
   const { stats, running, available } = vslam
   const [confirmReset, setConfirmReset] = useState(false)
-  const controlsDisabled = !available || busy
+  const disabled = !available || busy
 
   useEffect(() => {
     if (!confirmReset) return
@@ -58,7 +69,7 @@ export function VslamControlsRow({
         : 'surface-500'
 
   const handleResetTap = () => {
-    if (controlsDisabled) return
+    if (disabled) return
     if (stats.voxelCount > 0 && !confirmReset) {
       setConfirmReset(true)
       return
@@ -68,81 +79,140 @@ export function VslamControlsRow({
   }
 
   return (
-    <XStack flexWrap="wrap" gap="2.5" pointerEvents="box-none">
-      <XStack theme="dark" items="center" gap="1" p="1" rounded="xl" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER} opacity={controlsDisabled ? 0.55 : 1}>
-        <XStack items="center" gap="2" pl="2.5" pr="2">
-          <View w={8} h={8} rounded="full" bg={dotBg} />
-          <Text fontSize="xs" fontWeight="600" letterSpacing={0.8} textTransform="uppercase">
-            {STATUS_LABEL[stats.status]}
+    <XStack
+      theme="dark"
+      h={54}
+      items="center"
+      gap="1"
+      pl="2.5"
+      pr="1"
+      rounded="xl"
+      bg={GLASS}
+      borderWidth={1}
+      borderColor={GLASS_BORDER}
+      opacity={disabled ? 0.5 : 1}
+    >
+      <View
+        w={8}
+        h={8}
+        mr="1"
+        rounded="full"
+        bg={dotBg}
+        aria-label={`VSLAM status: ${stats.status}`}
+      />
+      <View
+        w={44}
+        h={44}
+        items="center"
+        justify="center"
+        rounded="lg"
+        bg={running ? 'accent-background' : 'rgba(255,255,255,0.10)'}
+        role="button"
+        aria-label={running ? 'Pause mapping' : 'Start mapping'}
+        aria-disabled={disabled}
+        onPress={disabled ? undefined : onToggleRun}
+      >
+        {running ? <PauseIcon size={17} color={colorTokens.white} /> : <PlayIcon size={17} color={colorTokens.white} />}
+      </View>
+      <View
+        h={44}
+        minW={44}
+        px={confirmReset ? '2.5' : '0'}
+        items="center"
+        justify="center"
+        rounded="lg"
+        bg={confirmReset ? 'stop-700' : 'transparent'}
+        role="button"
+        aria-label={confirmReset ? 'Confirm reset map' : 'Reset map'}
+        aria-disabled={disabled}
+        onPress={disabled ? undefined : handleResetTap}
+      >
+        {confirmReset ? (
+          <Text fontSize="xs" fontWeight="600" color="white">
+            Reset?
           </Text>
-        </XStack>
-        <View
-          h={44}
-          px="3.5"
-          items="center"
-          justify="center"
-          rounded="lg"
-          bg="accent-background"
-          role="button"
-          aria-disabled={controlsDisabled}
-          onPress={controlsDisabled ? undefined : onToggleRun}
-        >
-          <Text fontSize="sm" fontWeight="600" color="accent-color">
-            {running ? 'Pause' : stats.voxelCount > 0 ? 'Resume' : 'Start'}
-          </Text>
-        </View>
-        <View
-          h={44}
-          px="3"
-          items="center"
-          justify="center"
-          rounded="lg"
-          bg={confirmReset ? 'stop-700' : 'transparent'}
-          role="button"
-          aria-disabled={controlsDisabled}
-          onPress={controlsDisabled ? undefined : handleResetTap}
-        >
-          <Text fontSize="sm" fontWeight={confirmReset ? '600' : '500'} color={confirmReset ? 'white' : 'color'} opacity={confirmReset ? 1 : 0.88}>
-            {confirmReset ? 'Confirm?' : 'Reset'}
-          </Text>
-        </View>
-      </XStack>
-
-      <XStack theme="dark" items="center" gap="1" p="1" rounded="xl" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
-        <ToggleChip label="Follow" active={follow} onPress={onFollow} />
-        <ToggleChip label="Camera" active={showPip} onPress={onTogglePip} />
-        <ToggleChip label="Maps" active={mapsOpen} disabled={!available} onPress={onToggleMaps} />
-      </XStack>
-
-      <XStack theme="dark" h={54} items="center" gap="3" px="3.5" rounded="xl" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
-        <Metric label="Rate" value={`${stats.fps.toFixed(1)} Hz`} />
-        <Metric label="Voxels" value={formatVoxelCount(stats.voxelCount)} />
-        <Metric label="KF" value={String(stats.keyframeCount)} />
-        <Metric label="Loops" value={String(stats.loopCount)} highlight={stats.loopCount > 0} />
-      </XStack>
+        ) : (
+          <ResetIcon size={18} color={colorTokens['surface-200']} />
+        )}
+      </View>
     </XStack>
   )
 }
 
-function ToggleChip({ label, active, disabled, onPress }: { label: string; active: boolean; disabled?: boolean; onPress: () => void }) {
+// Standalone map-management trigger button (opens Saved Maps & .PLY export drawer).
+export function MapsManagerButton({
+  open,
+  disabled,
+  onPress,
+}: {
+  open: boolean
+  disabled?: boolean
+  onPress: () => void
+}) {
   return (
-    <View
-      h={44}
-      px="3"
+    <XStack
+      theme="dark"
+      h={54}
       items="center"
-      justify="center"
-      rounded="lg"
-      bg={active ? 'accent-background' : 'transparent'}
+      gap="2"
+      px="3.5"
+      rounded="xl"
+      bg={open ? 'accent-background' : GLASS}
+      borderWidth={1}
+      borderColor={open ? 'rgba(96,165,250,0.6)' : GLASS_BORDER}
       opacity={disabled ? 0.5 : 1}
       role="button"
-      aria-pressed={active}
+      aria-expanded={open}
       aria-disabled={disabled}
+      aria-label="Manage saved maps"
       onPress={disabled ? undefined : onPress}
     >
-      <Text fontSize="sm" fontWeight={active ? '600' : '500'} color={active ? 'accent-color' : 'color'} opacity={active ? 1 : 0.85}>
-        {label}
+      <MapsIcon size={18} color={colorTokens.white} />
+      <Text fontSize="sm" fontWeight="600" color={open ? 'accent-color' : 'color'}>
+        Maps
       </Text>
-    </View>
+    </XStack>
+  )
+}
+
+// Standalone map recenter button placed next to the drive controls (re-locks Follow camera onto robot).
+export function MapRecenterButton({ active, onPress }: { active: boolean; onPress: () => void }) {
+  return (
+    <XStack
+      theme="dark"
+      h={48}
+      items="center"
+      gap="2"
+      px="3.5"
+      rounded="full"
+      bg={GLASS}
+      borderWidth={1}
+      borderColor={active ? 'rgba(96,165,250,0.65)' : GLASS_BORDER}
+      role="button"
+      aria-pressed={active}
+      aria-label={active ? 'Following robot' : 'Recenter map on robot'}
+      onPress={onPress}
+    >
+      <TargetIcon size={18} color={active ? colorTokens['brand-400'] : colorTokens['surface-200']} />
+      {!active ? (
+        <Text fontSize="xs" fontWeight="600" color="color">
+          Recenter
+        </Text>
+      ) : null}
+    </XStack>
+  )
+}
+
+// Compact VSLAM sensor metrics strip rendered alongside the bottom sensor/velocity readouts.
+export function VslamMetricsStrip({ vslam }: { vslam: VslamState }) {
+  const { stats } = vslam
+  return (
+    <XStack theme="dark" h={34} items="center" gap="3" px="3" rounded="lg" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
+      <Metric label="Rate" value={`${stats.fps.toFixed(1)} Hz`} />
+      <Metric label="Voxels" value={formatVoxelCount(stats.voxelCount)} />
+      <Metric label="KF" value={String(stats.keyframeCount)} />
+      <Metric label="Loops" value={String(stats.loopCount)} highlight={stats.loopCount > 0} />
+    </XStack>
   )
 }
 
@@ -152,7 +222,7 @@ function Metric({ label, value, highlight }: { label: string; value: string; hig
       <Text fontSize="xs" opacity={0.6}>
         {label}
       </Text>
-      <Mono fontSize="sm" fontWeight="600" color={highlight ? 'ok-400' : 'color'}>
+      <Mono fontSize="xs" fontWeight="600" color={highlight ? 'ok-400' : 'color'}>
         {value}
       </Mono>
     </XStack>
