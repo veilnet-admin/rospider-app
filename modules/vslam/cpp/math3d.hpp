@@ -388,11 +388,22 @@ inline bool estimateRigid3D(const std::vector<Vec3f>& src, const std::vector<Vec
   meanD = meanD / static_cast<float>(n);
 
   // Reject collinear / degenerate point configurations via cross-product area check
+  // Anchor on the point farthest from the centroid so a point at the centroid never causes false rejection.
+  size_t anchor = 0;
+  float maxDistSq = -1.0f;
+  for (size_t i = 0; i < n; ++i) {
+    float d2 = (src[i] - meanS).normSq();
+    if (d2 > maxDistSq) {
+      maxDistSq = d2;
+      anchor = i;
+    }
+  }
+  if (maxDistSq < 1e-8f) return false;
+  Vec3f v0 = src[anchor] - meanS;
   double maxAreaSq = 0.0;
-  Vec3f v0 = src[0] - meanS;
-  for (size_t i = 1; i < n; ++i) {
-    Vec3f vi = src[i] - meanS;
-    double a2 = v0.cross(vi).normSq();
+  for (size_t i = 0; i < n; ++i) {
+    if (i == anchor) continue;
+    double a2 = v0.cross(src[i] - meanS).normSq();
     if (a2 > maxAreaSq) maxAreaSq = a2;
   }
   if (maxAreaSq < 1e-8) return false;

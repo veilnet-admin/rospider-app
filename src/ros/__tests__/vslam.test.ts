@@ -227,15 +227,23 @@ describe('VslamController', () => {
     const plyPath = await ctrl.exportPly(saved.id, saved.name)
     expect(plyPath).toContain('.ply')
 
-    // Missing mapId reconciles running -> false cleanly instead of leaving stale running: true
+    // Missing mapId pauses native first and reconciles running -> false cleanly
+    const pausesBeforeMissing = fake.calls.filter((c) => c === 'pause:rover-1').length
     expect(await ctrl.loadMap('missing-id')).toBe(false)
     expect(ctrl.getState().running).toBe(false)
+    expect(ctrl.getState().busy).toBe(false)
+    expect(fake.calls.filter((c) => c === 'pause:rover-1').length).toBe(pausesBeforeMissing + 1)
 
-    // Throwing loadMap also reconciles running -> false
+    // Throwing loadMap clears active loop toast and reconciles running & busy -> false
     ctrl.start()
+    fake.setStats({ ...ctrl.getState().stats, loopCount: 2 })
+    jest.advanceTimersByTime(250)
+    expect(ctrl.getState().lastLoopClosedAt).not.toBeNull()
     fake.setFailLoad(true)
     await expect(ctrl.loadMap(saved.id)).rejects.toThrow('corrupt file')
     expect(ctrl.getState().running).toBe(false)
+    expect(ctrl.getState().busy).toBe(false)
+    expect(ctrl.getState().lastLoopClosedAt).toBeNull()
     fake.setFailLoad(false)
 
     const ok = await ctrl.loadMap(saved.id)
@@ -285,9 +293,14 @@ describe('VslamController', () => {
     fleet.start()
     const session = fleet.session(ROVER_ENTRY.id)
     expect(session).toBeDefined()
-    // Calling pauseAll and remove never throws even when native VSLAM is unavailable in Jest
+    const pauseSpy = jest.spyOn(session!.vslam, 'pause')
+    const disposeSpy = jest.spyOn(session!.vslam, 'dispose')
+
     fleet.pauseAll()
+    expect(pauseSpy).toHaveBeenCalledTimes(1)
+
     fleet.remove(ROVER_ENTRY.id)
+    expect(disposeSpy).toHaveBeenCalledTimes(1)
     expect(fleet.session(ROVER_ENTRY.id)).toBeUndefined()
     fleet.dispose()
   })

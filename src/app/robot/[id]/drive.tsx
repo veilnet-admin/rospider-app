@@ -16,7 +16,7 @@ import { RobotGlyph } from "@/components/icons";
 import { useArmJoints } from "@/hooks/useArmJoints";
 import type { Gait, Stance } from "@/ros/commands";
 import { useRobot, useSessionState, useVslamState } from "@/ros/FleetProvider";
-import { controlsBlocked } from "@/ros/session";
+import { controlsBlocked, type RobotSession } from "@/ros/session";
 import { NativeVslamMapView, type VslamStats } from "../../../../modules/vslam";
 import { colorTokens } from "@/theme/palettes";
 import { DriveShaper, sameCommand, ZERO, type Command } from "@/motion/shaping";
@@ -40,8 +40,13 @@ const MOVE_CARD_W = 228;
 const TURN_CARD_W = 268;
 const LIDAR_W = 228;
 
+// Keying DriveScreen by robot id guarantees clean local UI state (follow, confirmReset, drawer) on A -> B -> A switches
 export default function Drive() {
   const session = useRobot();
+  return <DriveScreen key={session.entry.id} session={session} />;
+}
+
+function DriveScreen({ session }: { session: RobotSession }) {
   const { robot, profile } = session;
   const state = useSessionState(session);
   const vslam = useVslamState(session);
@@ -49,12 +54,9 @@ export default function Drive() {
   const [depth, setDepth] = useState(false);
   // the depth stream failed to load: the switch says so until it is tried again
   const [depthMissing, setDepthMissing] = useState(false);
-  const [followForId, setFollowForId] = useState<{ id: string; follow: boolean }>({ id: session.entry.id, follow: true });
-  const follow = followForId.id === session.entry.id ? followForId.follow : true;
-  const setFollow = (next: boolean) => setFollowForId({ id: session.entry.id, follow: next });
+  const [follow, setFollow] = useState(true);
   const [showPip, setShowPip] = useState(true);
   const [mapsOpen, setMapsOpen] = useState(false);
-  const [mapsBusy, setMapsBusy] = useState(false);
   const [speed, setSpeed] = useState<Speed>("normal");
   const [gait, setGait] = useState<Gait>("tripod");
   const [stance, setStance] = useState<Stance>("middle");
@@ -249,7 +251,7 @@ export default function Drive() {
             follow={follow}
             showPip={showPip}
             mapsOpen={mapsOpen}
-            busy={mapsBusy}
+            busy={vslam.busy}
             onToggleRun={() => (vslam.running ? session.vslam.pause() : session.vslam.start())}
             onReset={() => session.vslam.reset()}
             onFollow={() => setFollow(true)}
@@ -274,14 +276,7 @@ export default function Drive() {
         {isMap && showPip && !mapsOpen ? <VslamCameraPip session={session} /> : null}
       </YStack>
 
-      {isMap && mapsOpen ? (
-        <SavedMapsDrawer
-          key={session.entry.id}
-          session={session}
-          onBusyChange={setMapsBusy}
-          onClose={() => setMapsOpen(false)}
-        />
-      ) : null}
+      {isMap && mapsOpen ? <SavedMapsDrawer session={session} onClose={() => setMapsOpen(false)} /> : null}
 
       {armMode ? (
         <>

@@ -429,7 +429,7 @@ void testEngineEndToEndAndResumeAfterLoad() {
   CHECK(st.keyframeCount >= 2);
   CHECK(std::abs(st.x - 0.40f) < 0.04f);
 
-  // Verify loadMap() -> configure() -> start() preserves loaded map and resumes tracking cleanly
+  // Verify loadMap() -> configure() -> start() preserves loaded map and resumes live tracking cleanly
   auto tmpFile = (std::filesystem::temp_directory_path() / "vslam_resume_test.rsvm").string();
   CHECK(eng.saveMap(tmpFile));
   int savedVoxels = st.voxelCount;
@@ -439,6 +439,27 @@ void testEngineEndToEndAndResumeAfterLoad() {
   eng2.configure(cfg);
   eng2.start();
   CHECK(eng2.getStats().voxelCount == savedVoxels);
+
+  // Feed 2 new frames after resuming on eng2 and verify tracking stays active and keeps/grows map
+  for (int i = 5; i < 7; ++i) {
+    double t = 10.0 + i * 0.1;
+    SE3 pose{rotationFromRPY(0, 0, i * 0.06f), Vec3f{i * 0.10f, 0.0f, 0.0f}};
+    eng2.ingestOdom({t, pose});
+    eng2.ingestImu({t, Quatf::fromMat3(pose.R)});
+    std::vector<uint8_t> bgr, d;
+    renderSyntheticRgbd(pose * T_bc, fullK, bgr, d);
+    RosImage rgbImg{t, 640, 400, 1920, "bgr8", std::move(bgr)};
+    RosImage dImg{t, 640, 400, 1280, "mono16", std::move(d)};
+    eng2.ingestRgbImage(std::move(rgbImg));
+    eng2.ingestDepthImage(std::move(dImg));
+  }
+  CHECK(eng2.getStats().status == TrackingStatus::Tracking);
+  CHECK(eng2.getStats().voxelCount >= savedVoxels);
+
+  // Also test estimateRigid3D when src[0] is exactly at the centroid
+  std::vector<Vec3f> centeredSrc = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {-1, -1, 0}};
+  SE3 centeredEst;
+  CHECK(estimateRigid3D(centeredSrc, centeredSrc, centeredEst));
 
   std::filesystem::remove(tmpFile);
 

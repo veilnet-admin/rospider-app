@@ -134,11 +134,13 @@ class VslamMapView(context: Context, appContext: AppContext) : ExpoView(context,
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
-    glView.onResume()
     val owner = appContext.currentActivity as? LifecycleOwner
     if (owner != null) {
       lifecycleOwner = owner
+      // LifecycleRegistry replays ON_RESUME immediately if already resumed, and avoids resuming while paused
       owner.lifecycle.addObserver(lifecycleObserver)
+    } else {
+      glView.onResume()
     }
   }
 

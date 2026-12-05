@@ -65,6 +65,9 @@ void VslamEngine::configure(const VslamConfig& cfg) {
       std::isfinite(cfg.camRoll) && std::isfinite(cfg.camPitch) && std::isfinite(cfg.camYaw)) {
     T_base_cam_ = SE3::opticalToBaseLink(cfg.camX, cfg.camY, cfg.camZ, cfg.camRoll, cfg.camPitch, cfg.camYaw);
   }
+  if (backend_.keyframes().empty() && backend_.totalVoxels() == 0) {
+    backend_ = MapBackend(cfg_.voxelSizeM, static_cast<size_t>(std::max(1000, cfg_.maxVoxels)));
+  }
   backend_.setCameraExtrinsic(T_base_cam_);
 
   // Reset transient stream queues/tracking scratch without destroying an already-loaded map
@@ -262,13 +265,16 @@ bool VslamEngine::lookupImuAttitudeLocked(double stampSec, float& roll, float& p
 
 void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) {
   if (rgb.width != depth.width || rgb.height != depth.height) return;
+  if (rgb.width == 0 || rgb.height == 0 || rgb.width > 8192 || rgb.height > 8192) return;
   if (rgb.encoding != "bgr8" && rgb.encoding != "rgb8") return;
   if (depth.encoding != "mono16" && depth.encoding != "16UC1") return;
 
-  const uint32_t rgbStep = (rgb.step >= rgb.width * 3u) ? rgb.step : (rgb.width * 3u);
-  const uint32_t depthStep = (depth.step >= depth.width * 2u) ? depth.step : (depth.width * 2u);
-  if (rgb.data.size() < static_cast<size_t>(rgbStep) * rgb.height ||
-      depth.data.size() < static_cast<size_t>(depthStep) * depth.height) {
+  const uint64_t minRgbStep = static_cast<uint64_t>(rgb.width) * 3ULL;
+  const uint64_t minDepthStep = static_cast<uint64_t>(depth.width) * 2ULL;
+  const uint32_t rgbStep = (rgb.step >= minRgbStep) ? rgb.step : static_cast<uint32_t>(minRgbStep);
+  const uint32_t depthStep = (depth.step >= minDepthStep) ? depth.step : static_cast<uint32_t>(minDepthStep);
+  if (rgb.data.size() < static_cast<uint64_t>(rgbStep) * rgb.height ||
+      depth.data.size() < static_cast<uint64_t>(depthStep) * depth.height) {
     return;
   }
 

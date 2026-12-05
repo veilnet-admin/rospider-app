@@ -15,6 +15,7 @@ export type VslamNativeLike = NativeVslamModule
 export type VslamState = {
   available: boolean
   running: boolean
+  busy: boolean
   stats: VslamStats
   savedMaps: SavedMapMeta[]
   // bumped strictly when loopCount increments
@@ -24,6 +25,7 @@ export type VslamState = {
 export const INITIAL_VSLAM_STATE: VslamState = Object.freeze({
   available: false,
   running: false,
+  busy: false,
   stats: EMPTY_VSLAM_STATS,
   savedMaps: [],
   lastLoopClosedAt: null,
@@ -67,6 +69,7 @@ export class VslamController {
   private listeners = new Set<() => void>()
   private pollTimer: ReturnType<typeof setInterval> | null = null
   private loopToastTimer: ReturnType<typeof setTimeout> | null = null
+  private busyCount = 0
   private disposed = false
 
   constructor(entry: RobotEntry, profile: Profile, native: VslamNativeLike = VslamNativeBridge) {
@@ -119,43 +122,51 @@ export class VslamController {
 
   async saveMap(name: string) {
     if (this.disposed) throw new Error('Robot session closed')
-    const meta = await this.native.saveMap(this.entry.id, name, this.entry.type)
-    if (this.disposed) return meta
-    const savedMaps = await this.native.listMaps()
-    if (!this.disposed) this.set({ savedMaps })
-    return meta
+    return this.withBusy(async () => {
+      const meta = await this.native.saveMap(this.entry.id, name, this.entry.type)
+      if (this.disposed) return meta
+      const savedMaps = await this.native.listMaps()
+      if (!this.disposed) this.set({ savedMaps })
+      return meta
+    })
   }
 
   async loadMap(mapId: string) {
     if (this.disposed || !this.native.available) return false
-    this.stopPolling()
-    this.clearLoopToastTimer()
-    try {
-      const ok = await this.native.loadMap(this.entry.id, mapId)
-      if (this.disposed) return false
-      const stats = this.native.getStats(this.entry.id)
-      this.set({ running: false, stats, lastLoopClosedAt: null })
-      return ok
-    } catch (e) {
-      if (!this.disposed) {
+    return this.withBusy(async () => {
+      this.stopPolling()
+      this.clearLoopToastTimer()
+      // Always pause the native engine before loading so a missing file or throw never leaves native running while TS thinks it is paused
+      this.native.pause(this.entry.id)
+      try {
+        const ok = await this.native.loadMap(this.entry.id, mapId)
+        if (this.disposed) return false
         const stats = this.native.getStats(this.entry.id)
-        this.set({ running: false, stats })
+        this.set({ running: false, stats, lastLoopClosedAt: null })
+        return ok
+      } catch (e) {
+        if (!this.disposed) {
+          const stats = this.native.getStats(this.entry.id)
+          this.set({ running: false, stats, lastLoopClosedAt: null })
+        }
+        throw e
       }
-      throw e
-    }
+    })
   }
 
   async deleteMap(mapId: string) {
     if (this.disposed || !this.native.available) return
-    await this.native.deleteMap(mapId)
-    if (this.disposed) return
-    const savedMaps = await this.native.listMaps()
-    if (!this.disposed) this.set({ savedMaps })
+    return this.withBusy(async () => {
+      await this.native.deleteMap(mapId)
+      if (this.disposed) return
+      const savedMaps = await this.native.listMaps()
+      if (!this.disposed) this.set({ savedMaps })
+    })
   }
 
   exportPly(mapId: string | null, baseName: string) {
     if (this.disposed) return Promise.reject(new Error('Robot session closed'))
-    return this.native.exportPly(this.entry.id, mapId, baseName)
+    return this.withBusy(() => this.native.exportPly(this.entry.id, mapId, baseName))
   }
 
   dispose() {
@@ -209,6 +220,17 @@ export class VslamController {
   private clearLoopToastTimer() {
     if (this.loopToastTimer) clearTimeout(this.loopToastTimer)
     this.loopToastTimer = null
+  }
+
+  private async withBusy<T>(fn: () => Promise<T>): Promise<T> {
+    this.busyCount += 1
+    if (this.busyCount === 1) this.set({ busy: true })
+    try {
+      return await fn()
+    } finally {
+      this.busyCount = Math.max(0, this.busyCount - 1)
+      if (this.busyCount === 0 && !this.disposed) this.set({ busy: false })
+    }
   }
 
   private set(patch: Partial<VslamState>) {

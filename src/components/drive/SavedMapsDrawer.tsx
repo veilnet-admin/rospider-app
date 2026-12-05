@@ -12,7 +12,6 @@ import { colorTokens } from '@/theme/palettes'
 
 type Props = {
   session: RobotSession
-  onBusyChange?: (busy: boolean) => void
   onClose: () => void
 }
 
@@ -22,35 +21,28 @@ function formatSavedTime(ms: number) {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-export function SavedMapsDrawer({ session, onBusyChange, onClose }: Props) {
+export function SavedMapsDrawer({ session, onClose }: Props) {
   const vslam = useVslamState(session)
   const defaultName = `${session.entry.name} Map`
   const [name, setName] = useState(defaultName)
-  const [busy, setBusy] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null)
   const mounted = useRef(true)
+  const busy = vslam.busy
 
   useEffect(() => {
     mounted.current = true
     session.vslam.refreshMaps().catch(() => {})
     return () => {
       mounted.current = false
-      onBusyChange?.(false)
     }
-  }, [session, onBusyChange])
+  }, [session])
 
   useEffect(() => {
     if (!confirmDeleteId) return
     const timer = setTimeout(() => setConfirmDeleteId(null), 3000)
     return () => clearTimeout(timer)
   }, [confirmDeleteId])
-
-  const updateBusy = (next: boolean) => {
-    if (!mounted.current) return
-    setBusy(next)
-    onBusyChange?.(next)
-  }
 
   const notify = (text: string, error = false) => {
     if (mounted.current) setMessage({ text, error })
@@ -60,40 +52,31 @@ export function SavedMapsDrawer({ session, onBusyChange, onClose }: Props) {
 
   const handleSave = async () => {
     if (busy) return
-    updateBusy(true)
     try {
       const saved = await session.vslam.saveMap(resolvedName())
       notify(`Saved "${saved.name}" (${formatVoxelCount(saved.voxelCount)} voxels)`)
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Save failed', true)
-    } finally {
-      updateBusy(false)
     }
   }
 
   const handleExport = async (mapId: string | null, baseName: string) => {
     if (busy) return
-    updateBusy(true)
     try {
       const dest = await session.vslam.exportPly(mapId, baseName.trim() || defaultName)
       notify(`Exported ${dest}`)
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Export failed', true)
-    } finally {
-      updateBusy(false)
     }
   }
 
   const handleLoad = async (mapId: string, mapName: string) => {
     if (busy) return
-    updateBusy(true)
     try {
       const ok = await session.vslam.loadMap(mapId)
       notify(ok ? `Loaded "${mapName}"` : `Could not load "${mapName}"`, !ok)
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Load failed', true)
-    } finally {
-      updateBusy(false)
     }
   }
 
@@ -104,14 +87,11 @@ export function SavedMapsDrawer({ session, onBusyChange, onClose }: Props) {
       return
     }
     setConfirmDeleteId(null)
-    updateBusy(true)
     try {
       await session.vslam.deleteMap(mapId)
       notify('Map deleted')
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Delete failed', true)
-    } finally {
-      updateBusy(false)
     }
   }
 

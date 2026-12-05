@@ -572,12 +572,7 @@ void refinePoseIcp(
 
     float stepNorm = std::sqrt(step[0] * step[0] + step[1] * step[1] + step[2] * step[2]) +
                      std::sqrt(step[3] * step[3] + step[4] * step[4] + step[5] * step[5]);
-    if (stepNorm < 1e-4f) {
-      bestT = T;
-      bestInliers = inliers;
-      bestRmse = curRmse;
-      break;
-    }
+    if (stepNorm < 1e-4f) break;
   }
 
   outT_ref_cur = bestT;
