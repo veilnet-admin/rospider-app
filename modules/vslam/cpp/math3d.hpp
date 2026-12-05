@@ -28,9 +28,10 @@ struct Vec3f {
   }
   float normSq() const { return x * x + y * y + z * z; }
   float norm() const { return std::sqrt(normSq()); }
+  bool isFinite() const { return std::isfinite(x) && std::isfinite(y) && std::isfinite(z); }
   Vec3f normalized() const {
     float n = norm();
-    return n > 1e-8f ? (*this) / n : Vec3f{0.0f, 0.0f, 0.0f};
+    return (std::isfinite(n) && n > 1e-8f) ? (*this) / n : Vec3f{0.0f, 0.0f, 0.0f};
   }
 };
 
@@ -42,6 +43,13 @@ struct Mat3f {
 
   float& operator()(int r, int c) { return m[r * 3 + c]; }
   float operator()(int r, int c) const { return m[r * 3 + c]; }
+
+  bool isFinite() const {
+    for (float v : m) {
+      if (!std::isfinite(v)) return false;
+    }
+    return true;
+  }
 
   Vec3f operator*(const Vec3f& v) const {
     return {
@@ -77,12 +85,16 @@ struct Mat3f {
            m[2] * (m[3] * m[7] - m[4] * m[6]);
   }
 
-  // Re-orthonormalize rotation matrix via Gram-Schmidt
+  // Re-orthonormalize rotation matrix via Gram-Schmidt, falling back to identity if degenerate
   Mat3f orthonormalized() const {
+    if (!isFinite()) return Mat3f::identity();
     Vec3f c0{m[0], m[3], m[6]};
     Vec3f c1{m[1], m[4], m[7]};
+    if (c0.normSq() < 1e-8f) return Mat3f::identity();
     c0 = c0.normalized();
-    c1 = (c1 - c0 * c0.dot(c1)).normalized();
+    c1 = c1 - c0 * c0.dot(c1);
+    if (c1.normSq() < 1e-8f) return Mat3f::identity();
+    c1 = c1.normalized();
     Vec3f c2 = c0.cross(c1);
     Mat3f out;
     out(0, 0) = c0.x; out(1, 0) = c0.y; out(2, 0) = c0.z;
@@ -98,9 +110,16 @@ struct Quatf {
   float z = 0.0f;
   float w = 1.0f;
 
+  bool isFinite() const {
+    return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && std::isfinite(w);
+  }
+
+  float normSq() const { return x * x + y * y + z * z + w * w; }
+
   Quatf normalized() const {
-    float n = std::sqrt(x * x + y * y + z * z + w * w);
-    if (n < 1e-8f) return {0, 0, 0, 1};
+    if (!isFinite()) return {0, 0, 0, 1};
+    float n = std::sqrt(normSq());
+    if (!std::isfinite(n) || n < 1e-8f) return {0, 0, 0, 1};
     return {x / n, y / n, z / n, w / n};
   }
 
@@ -126,25 +145,25 @@ struct Quatf {
     float tr = R(0, 0) + R(1, 1) + R(2, 2);
     Quatf q;
     if (tr > 0.0f) {
-      float s = std::sqrt(tr + 1.0f) * 2.0f;
+      float s = std::sqrt(std::max(1e-12f, tr + 1.0f)) * 2.0f;
       q.w = 0.25f * s;
       q.x = (R(2, 1) - R(1, 2)) / s;
       q.y = (R(0, 2) - R(2, 0)) / s;
       q.z = (R(1, 0) - R(0, 1)) / s;
     } else if (R(0, 0) > R(1, 1) && R(0, 0) > R(2, 2)) {
-      float s = std::sqrt(1.0f + R(0, 0) - R(1, 1) - R(2, 2)) * 2.0f;
+      float s = std::sqrt(std::max(1e-12f, 1.0f + R(0, 0) - R(1, 1) - R(2, 2))) * 2.0f;
       q.w = (R(2, 1) - R(1, 2)) / s;
       q.x = 0.25f * s;
       q.y = (R(0, 1) + R(1, 0)) / s;
       q.z = (R(0, 2) + R(2, 0)) / s;
     } else if (R(1, 1) > R(2, 2)) {
-      float s = std::sqrt(1.0f + R(1, 1) - R(0, 0) - R(2, 2)) * 2.0f;
+      float s = std::sqrt(std::max(1e-12f, 1.0f + R(1, 1) - R(0, 0) - R(2, 2))) * 2.0f;
       q.w = (R(0, 2) - R(2, 0)) / s;
       q.x = (R(0, 1) + R(1, 0)) / s;
       q.y = 0.25f * s;
       q.z = (R(1, 2) + R(2, 1)) / s;
     } else {
-      float s = std::sqrt(1.0f + R(2, 2) - R(0, 0) - R(1, 1)) * 2.0f;
+      float s = std::sqrt(std::max(1e-12f, 1.0f + R(2, 2) - R(0, 0) - R(1, 1))) * 2.0f;
       q.w = (R(1, 0) - R(0, 1)) / s;
       q.x = (R(0, 2) + R(2, 0)) / s;
       q.y = (R(1, 2) + R(2, 1)) / s;
@@ -155,6 +174,7 @@ struct Quatf {
 };
 
 inline Mat3f expSO3(const Vec3f& w) {
+  if (!w.isFinite()) return Mat3f::identity();
   float theta = w.norm();
   Mat3f I = Mat3f::identity();
   if (theta < 1e-6f) {
@@ -182,6 +202,7 @@ inline Mat3f expSO3(const Vec3f& w) {
 }
 
 inline Vec3f logSO3(const Mat3f& R) {
+  if (!R.isFinite()) return {0.0f, 0.0f, 0.0f};
   float tr = std::clamp((R(0, 0) + R(1, 1) + R(2, 2) - 1.0f) * 0.5f, -1.0f, 1.0f);
   float theta = std::acos(tr);
   if (theta < 1e-5f) {
@@ -191,18 +212,29 @@ inline Vec3f logSO3(const Mat3f& R) {
         0.5f * (R(1, 0) - R(0, 1)),
     };
   }
-  float denom = 2.0f * std::sin(theta);
-  if (std::abs(denom) < 1e-6f) {
-    // Near pi: extract axis from diagonal
+  float sinTheta = std::sin(theta);
+  if (std::abs(sinTheta) < 1e-3f) {
+    // Near pi: R = 2 * a * a^T - I (symmetric), so extract axis magnitudes from diagonal
+    // and relative signs from symmetric off-diagonal entries anchored to the largest component.
     float ax = std::sqrt(std::max(0.0f, (R(0, 0) + 1.0f) * 0.5f));
     float ay = std::sqrt(std::max(0.0f, (R(1, 1) + 1.0f) * 0.5f));
     float az = std::sqrt(std::max(0.0f, (R(2, 2) + 1.0f) * 0.5f));
-    if (R(2, 1) - R(1, 2) < 0) ax = -ax;
-    if (R(0, 2) - R(2, 0) < 0) ay = -ay;
-    if (R(1, 0) - R(0, 1) < 0) az = -az;
+    float r01 = 0.5f * (R(0, 1) + R(1, 0));
+    float r02 = 0.5f * (R(0, 2) + R(2, 0));
+    float r12 = 0.5f * (R(1, 2) + R(2, 1));
+    if (ax >= ay && ax >= az) {
+      if (r01 < 0.0f) ay = -ay;
+      if (r02 < 0.0f) az = -az;
+    } else if (ay >= ax && ay >= az) {
+      if (r01 < 0.0f) ax = -ax;
+      if (r12 < 0.0f) az = -az;
+    } else {
+      if (r02 < 0.0f) ax = -ax;
+      if (r12 < 0.0f) ay = -ay;
+    }
     return Vec3f{ax, ay, az}.normalized() * theta;
   }
-  float k = theta / denom;
+  float k = theta / (2.0f * sinTheta);
   return {k * (R(2, 1) - R(1, 2)), k * (R(0, 2) - R(2, 0)), k * (R(1, 0) - R(0, 1))};
 }
 
@@ -229,11 +261,17 @@ inline void rpyFromRotation(const Mat3f& R, float& roll, float& pitch, float& ya
   yaw = std::atan2(R(1, 0), R(0, 0));
 }
 
+inline float wrapAngleDiff(float a, float b) {
+  return std::atan2(std::sin(a - b), std::cos(a - b));
+}
+
 struct SE3 {
   Mat3f R = Mat3f::identity();
   Vec3f t{0, 0, 0};
 
   static SE3 identity() { return SE3{}; }
+
+  bool isFinite() const { return R.isFinite() && t.isFinite(); }
 
   Vec3f transform(const Vec3f& p) const { return R * p + t; }
 
@@ -261,9 +299,6 @@ struct SE3 {
   // ROS optical frame (+Z forward, +X right, +Y down) to camera_link (+X forward, +Y left, +Z up)
   static SE3 opticalToBaseLink(float x, float y, float z, float roll, float pitch, float yaw) {
     Mat3f R_opt_to_link;
-    // link.x =  opt.z
-    // link.y = -opt.x
-    // link.z = -opt.y
     R_opt_to_link(0, 0) =  0.0f; R_opt_to_link(0, 1) =  0.0f; R_opt_to_link(0, 2) = 1.0f;
     R_opt_to_link(1, 0) = -1.0f; R_opt_to_link(1, 1) =  0.0f; R_opt_to_link(1, 2) = 0.0f;
     R_opt_to_link(2, 0) =  0.0f; R_opt_to_link(2, 1) = -1.0f; R_opt_to_link(2, 2) = 0.0f;
@@ -272,9 +307,42 @@ struct SE3 {
   }
 };
 
+// Stack-allocated 6x6 SPD Cholesky solver for zero-allocation ICP iterations.
+inline bool solveSPD6x6(const double (&A)[6][6], const double (&b)[6], double (&x)[6]) {
+  double L[6][6] = {{0}};
+  for (int i = 0; i < 6; ++i) {
+    for (int j = 0; j <= i; ++j) {
+      double sum = A[i][j];
+      for (int k = 0; k < j; ++k) sum -= L[i][k] * L[j][k];
+      if (i == j) {
+        if (!(sum > 1e-12) || !std::isfinite(sum)) return false;
+        L[i][j] = std::sqrt(sum);
+      } else {
+        L[i][j] = sum / L[j][j];
+      }
+    }
+  }
+  double y[6] = {0};
+  for (int i = 0; i < 6; ++i) {
+    double sum = b[i];
+    for (int k = 0; k < i; ++k) sum -= L[i][k] * y[k];
+    y[i] = sum / L[i][i];
+  }
+  for (int i = 5; i >= 0; --i) {
+    double sum = y[i];
+    for (int k = i + 1; k < 6; ++k) sum -= L[k][i] * x[k];
+    x[i] = sum / L[i][i];
+    if (!std::isfinite(x[i])) return false;
+  }
+  return true;
+}
+
 // Solve symmetric positive-definite linear system A x = b via Cholesky (double precision).
-inline bool solveSPD(std::vector<double>& A, const std::vector<double>& b, std::vector<double>& x, int n) {
-  std::vector<double> L(static_cast<size_t>(n) * n, 0.0);
+inline bool solveSPD(const std::vector<double>& A, const std::vector<double>& b, std::vector<double>& x, int n) {
+  if (n <= 0) return false;
+  const size_t sn = static_cast<size_t>(n);
+  if (A.size() < sn * sn || b.size() < sn) return false;
+  std::vector<double> L(sn * sn, 0.0);
   for (int i = 0; i < n; ++i) {
     for (int j = 0; j <= i; ++j) {
       double sum = A[static_cast<size_t>(i) * n + j];
@@ -282,42 +350,53 @@ inline bool solveSPD(std::vector<double>& A, const std::vector<double>& b, std::
         sum -= L[static_cast<size_t>(i) * n + k] * L[static_cast<size_t>(j) * n + k];
       }
       if (i == j) {
-        if (sum <= 1e-12) return false;
+        if (!(sum > 1e-12) || !std::isfinite(sum)) return false;
         L[static_cast<size_t>(i) * n + j] = std::sqrt(sum);
       } else {
         L[static_cast<size_t>(i) * n + j] = sum / L[static_cast<size_t>(j) * n + j];
       }
     }
   }
-  std::vector<double> y(n, 0.0);
+  std::vector<double> y(sn, 0.0);
   for (int i = 0; i < n; ++i) {
     double sum = b[i];
     for (int k = 0; k < i; ++k) sum -= L[static_cast<size_t>(i) * n + k] * y[k];
     y[i] = sum / L[static_cast<size_t>(i) * n + i];
   }
-  x.assign(n, 0.0);
+  x.assign(sn, 0.0);
   for (int i = n - 1; i >= 0; --i) {
     double sum = y[i];
     for (int k = i + 1; k < n; ++k) sum -= L[static_cast<size_t>(k) * n + i] * x[k];
     x[i] = sum / L[static_cast<size_t>(i) * n + i];
+    if (!std::isfinite(x[i])) return false;
   }
   return true;
 }
 
-// Compute best-fit rigid transform T_dst_src minimizing sum || R * src[i] + t - dst[i] ||^2 (Kabsch/Umeyama).
+// Compute best-fit rigid transform T_dst_src minimizing sum || R * src[i] + t - dst[i] ||^2 (Horn/Umeyama).
 inline bool estimateRigid3D(const std::vector<Vec3f>& src, const std::vector<Vec3f>& dst, SE3& out) {
   const size_t n = src.size();
   if (n < 3 || dst.size() != n) return false;
 
   Vec3f meanS{0, 0, 0}, meanD{0, 0, 0};
   for (size_t i = 0; i < n; ++i) {
+    if (!src[i].isFinite() || !dst[i].isFinite()) return false;
     meanS += src[i];
     meanD += dst[i];
   }
   meanS = meanS / static_cast<float>(n);
   meanD = meanD / static_cast<float>(n);
 
-  // Covariance H = sum (s - meanS) * (d - meanD)^T (3x3)
+  // Reject collinear / degenerate point configurations via cross-product area check
+  double maxAreaSq = 0.0;
+  Vec3f v0 = src[0] - meanS;
+  for (size_t i = 1; i < n; ++i) {
+    Vec3f vi = src[i] - meanS;
+    double a2 = v0.cross(vi).normSq();
+    if (a2 > maxAreaSq) maxAreaSq = a2;
+  }
+  if (maxAreaSq < 1e-8) return false;
+
   double H[3][3] = {{0}};
   for (size_t i = 0; i < n; ++i) {
     Vec3f ps = src[i] - meanS;
@@ -327,7 +406,6 @@ inline bool estimateRigid3D(const std::vector<Vec3f>& src, const std::vector<Vec
     H[2][0] += ps.z * pd.x; H[2][1] += ps.z * pd.y; H[2][2] += ps.z * pd.z;
   }
 
-  // Horn's quaternion method: 4x4 symmetric matrix N, largest eigenvector is optimal unit quaternion
   double Sxx = H[0][0], Sxy = H[0][1], Sxz = H[0][2];
   double Syx = H[1][0], Syy = H[1][1], Syz = H[1][2];
   double Szx = H[2][0], Szy = H[2][1], Szz = H[2][2];
@@ -339,7 +417,6 @@ inline bool estimateRigid3D(const std::vector<Vec3f>& src, const std::vector<Vec
       {Sxy - Syx,       Szx + Sxz,       Syz + Szy,      -Sxx - Syy + Szz},
   };
 
-  // Jacobi eigenvalue decomposition on 4x4 symmetric matrix N (exact, tiny, no external deps)
   double V[4][4] = {
       {1, 0, 0, 0},
       {0, 1, 0, 0},
@@ -390,9 +467,10 @@ inline bool estimateRigid3D(const std::vector<Vec3f>& src, const std::vector<Vec
       static_cast<float>(V[3][best]),
       static_cast<float>(V[0][best]),
   };
+  if (!quat.isFinite() || quat.normSq() < 1e-8f) return false;
   out.R = quat.toMat3();
   out.t = meanD - out.R * meanS;
-  return true;
+  return out.isFinite();
 }
 
 }  // namespace vslam

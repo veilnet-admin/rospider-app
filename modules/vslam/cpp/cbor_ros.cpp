@@ -1,10 +1,38 @@
 #include "cbor_ros.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
 
 namespace vslam {
 namespace {
+
+constexpr int kMaxCborDepth = 32;
+constexpr uint64_t kMaxImageBytes = 32ULL * 1024ULL * 1024ULL;
+
+bool safeToUint32(double v, uint32_t& out) {
+  if (!std::isfinite(v) || v < 0.0 || v > static_cast<double>(std::numeric_limits<uint32_t>::max())) {
+    return false;
+  }
+  out = static_cast<uint32_t>(v);
+  return true;
+}
+
+double decodeFloat16(uint16_t h) {
+  int sign = (h >> 15) & 1;
+  int exp = (h >> 10) & 0x1F;
+  int mant = h & 0x3FF;
+  double val = 0.0;
+  if (exp == 0) {
+    val = std::ldexp(static_cast<double>(mant), -24);
+  } else if (exp == 31) {
+    val = (mant == 0) ? std::numeric_limits<double>::infinity() : std::numeric_limits<double>::quiet_NaN();
+  } else {
+    val = std::ldexp(static_cast<double>(mant + 1024), exp - 25);
+  }
+  return sign ? -val : val;
+}
 
 struct CborReader {
   const uint8_t* p;
@@ -44,29 +72,34 @@ struct CborReader {
     return false;
   }
 
-  bool skipItem() {
-    if (eof()) return false;
+  bool skipItem(int depth = 0) {
+    if (eof() || depth > kMaxCborDepth) return false;
     uint8_t b = *p++;
     uint8_t major = b >> 5;
     uint8_t info = b & 31;
 
-    if (major == 6) {  // tag: skip tag number then tagged item
+    if (major == 6) {
       uint64_t tag = 0;
       if (!readUint(info, tag)) return false;
-      return skipItem();
+      return skipItem(depth + 1);
     }
     if (major == 7) {
+      if (info == 31) return false;  // stray break code is not a valid standalone item
       if (info == 25) { if (end - p < 2) return false; p += 2; return true; }
       if (info == 26) { if (end - p < 4) return false; p += 4; return true; }
       if (info == 27) { if (end - p < 8) return false; p += 8; return true; }
       if (info == 24) { if (end - p < 1) return false; p += 1; return true; }
-      return true;
+      return info <= 23;
     }
     if (info == 31) {
-      // Indefinite length
+      if (major != 2 && major != 3 && major != 4 && major != 5) return false;
       while (!eof()) {
         if (*p == 0xFF) { ++p; return true; }
-        if (!skipItem()) return false;
+        if (major == 5) {
+          if (!skipItem(depth + 1) || !skipItem(depth + 1)) return false;
+        } else {
+          if (!skipItem(depth + 1)) return false;
+        }
       }
       return false;
     }
@@ -79,14 +112,16 @@ struct CborReader {
       return true;
     }
     if (major == 4) {
+      if (n > static_cast<uint64_t>(end - p)) return false;
       for (uint64_t i = 0; i < n; ++i) {
-        if (!skipItem()) return false;
+        if (!skipItem(depth + 1)) return false;
       }
       return true;
     }
     if (major == 5) {
+      if (n > static_cast<uint64_t>(end - p) / 2) return false;
       for (uint64_t i = 0; i < n; ++i) {
-        if (!skipItem() || !skipItem()) return false;
+        if (!skipItem(depth + 1) || !skipItem(depth + 1)) return false;
       }
       return true;
     }
@@ -105,14 +140,14 @@ struct CborReader {
     return true;
   }
 
-  bool readBytes(std::vector<uint8_t>& out) {
+  bool readBytes(std::vector<uint8_t>& out, uint64_t* outTag = nullptr) {
     if (eof()) return false;
     uint8_t b = *p;
-    // Unwrap CBOR typed-array tag (e.g. tag 64 = uint8 array, tag 69 = uint16le)
     if ((b >> 5) == 6) {
       ++p;
       uint64_t tag = 0;
       if (!readUint(b & 31, tag)) return false;
+      if (outTag) *outTag = tag;
       if (eof()) return false;
       b = *p;
     }
@@ -122,35 +157,35 @@ struct CborReader {
     if (major == 2) {
       uint64_t n = 0;
       if (!readUint(info, n)) return false;
-      if (static_cast<uint64_t>(end - p) < n) return false;
+      if (n > kMaxImageBytes || static_cast<uint64_t>(end - p) < n) return false;
       out.assign(p, p + n);
       p += n;
       return true;
     }
     if (major == 4) {
-      // Fallback: array of uint8 integers
       uint64_t n = 0;
       if (!readUint(info, n)) return false;
+      if (n > kMaxImageBytes || n > static_cast<uint64_t>(end - p)) return false;
       out.resize(static_cast<size_t>(n));
-      for (uint64_t i = 0; i < n; ++i) {
+      for (size_t i = 0; i < static_cast<size_t>(n); ++i) {
         double v = 0;
-        if (!readNumber(v)) return false;
-        out[static_cast<size_t>(i)] = static_cast<uint8_t>(v);
+        if (!readNumber(v) || !std::isfinite(v) || v < 0.0 || v > 255.0) return false;
+        out[i] = static_cast<uint8_t>(v);
       }
       return true;
     }
     return false;
   }
 
-  bool readNumber(double& out) {
-    if (eof()) return false;
+  bool readNumber(double& out, int depth = 0) {
+    if (eof() || depth > kMaxCborDepth) return false;
     uint8_t b = *p++;
     uint8_t major = b >> 5;
     uint8_t info = b & 31;
     if (major == 6) {
       uint64_t tag = 0;
       if (!readUint(info, tag)) return false;
-      return readNumber(out);
+      return readNumber(out, depth + 1);
     }
     if (major == 0) {
       uint64_t v = 0;
@@ -164,6 +199,13 @@ struct CborReader {
       out = -1.0 - static_cast<double>(v);
       return true;
     }
+    if (major == 7 && info == 25) {
+      if (end - p < 2) return false;
+      uint16_t h = static_cast<uint16_t>((uint16_t(p[0]) << 8) | p[1]);
+      p += 2;
+      out = decodeFloat16(h);
+      return std::isfinite(out);
+    }
     if (major == 7 && info == 26) {
       if (end - p < 4) return false;
       uint32_t bits = (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
@@ -171,7 +213,7 @@ struct CborReader {
       float f = 0.0f;
       std::memcpy(&f, &bits, 4);
       out = f;
-      return true;
+      return std::isfinite(out);
     }
     if (major == 7 && info == 27) {
       if (end - p < 8) return false;
@@ -181,7 +223,7 @@ struct CborReader {
       double d = 0.0;
       std::memcpy(&d, &bits, 8);
       out = d;
-      return true;
+      return std::isfinite(out);
     }
     return false;
   }
@@ -190,7 +232,8 @@ struct CborReader {
     if (eof()) return false;
     uint8_t b = *p++;
     if ((b >> 5) != 5) return false;
-    return readUint(b & 31, count);
+    if (!readUint(b & 31, count)) return false;
+    return count <= static_cast<uint64_t>(end - p) / 2;
   }
 
   bool readArrayHeader(uint64_t& count) {
@@ -203,7 +246,8 @@ struct CborReader {
       b = *p++;
     }
     if ((b >> 5) != 4) return false;
-    return readUint(b & 31, count);
+    if (!readUint(b & 31, count)) return false;
+    return count <= static_cast<uint64_t>(end - p);
   }
 };
 
@@ -236,7 +280,7 @@ bool parseHeaderStampCbor(CborReader& r, double& stampSec) {
       if (!r.skipItem()) return false;
     }
   }
-  return true;
+  return std::isfinite(stampSec);
 }
 
 bool parseImageCbor(CborReader& r, RosImage& img) {
@@ -249,16 +293,13 @@ bool parseImageCbor(CborReader& r, RosImage& img) {
       if (!parseHeaderStampCbor(r, img.stampSec)) return false;
     } else if (k == "width") {
       double v = 0;
-      if (!r.readNumber(v)) return false;
-      img.width = static_cast<uint32_t>(v);
+      if (!r.readNumber(v) || !safeToUint32(v, img.width)) return false;
     } else if (k == "height") {
       double v = 0;
-      if (!r.readNumber(v)) return false;
-      img.height = static_cast<uint32_t>(v);
+      if (!r.readNumber(v) || !safeToUint32(v, img.height)) return false;
     } else if (k == "step") {
       double v = 0;
-      if (!r.readNumber(v)) return false;
-      img.step = static_cast<uint32_t>(v);
+      if (!r.readNumber(v) || !safeToUint32(v, img.step)) return false;
     } else if (k == "encoding") {
       if (!r.readString(img.encoding)) return false;
     } else if (k == "data") {
@@ -282,7 +323,7 @@ bool parseVec3Cbor(CborReader& r, Vec3f& v) {
     else if (k == "z") { if (!r.readNumber(val)) return false; v.z = static_cast<float>(val); }
     else { if (!r.skipItem()) return false; }
   }
-  return true;
+  return v.isFinite();
 }
 
 bool parseQuatCbor(CborReader& r, Quatf& q) {
@@ -298,13 +339,13 @@ bool parseQuatCbor(CborReader& r, Quatf& q) {
     else if (k == "w") { if (!r.readNumber(val)) return false; q.w = static_cast<float>(val); }
     else { if (!r.skipItem()) return false; }
   }
-  return true;
+  return q.isFinite();
 }
 
 bool parsePoseCbor(CborReader& r, SE3& pose) {
   uint64_t c = 0;
   if (!r.readMapHeader(c)) return false;
-  Quatf q{};
+  Quatf q{0, 0, 0, 1};
   for (uint64_t i = 0; i < c; ++i) {
     std::string k;
     if (!r.readString(k)) return false;
@@ -313,7 +354,7 @@ bool parsePoseCbor(CborReader& r, SE3& pose) {
     else { if (!r.skipItem()) return false; }
   }
   pose.R = q.toMat3();
-  return true;
+  return pose.isFinite();
 }
 
 bool parseOdomCbor(CborReader& r, RosOdometry& odom) {
@@ -348,8 +389,6 @@ bool parseImuCbor(CborReader& r, RosImu& imu) {
     if (!r.readString(k)) return false;
     if (k == "header") { if (!parseHeaderStampCbor(r, imu.stampSec)) return false; }
     else if (k == "orientation") { if (!parseQuatCbor(r, imu.orientation)) return false; }
-    else if (k == "angular_velocity") { if (!parseVec3Cbor(r, imu.angularVelocity)) return false; }
-    else if (k == "linear_acceleration") { if (!parseVec3Cbor(r, imu.linearAcceleration)) return false; }
     else { if (!r.skipItem()) return false; }
   }
   return true;
@@ -363,27 +402,37 @@ bool parseCameraInfoCbor(CborReader& r, RosCameraInfo& info) {
     if (!r.readString(k)) return false;
     if (k == "width") {
       double v = 0;
-      if (!r.readNumber(v)) return false;
-      info.width = static_cast<uint32_t>(v);
+      if (!r.readNumber(v) || !safeToUint32(v, info.width)) return false;
     } else if (k == "height") {
       double v = 0;
-      if (!r.readNumber(v)) return false;
-      info.height = static_cast<uint32_t>(v);
+      if (!r.readNumber(v) || !safeToUint32(v, info.height)) return false;
     } else if (k == "k" || k == "K") {
-      // Handle either CBOR array of 9 doubles OR tag-82 float64 typed byte string (72 bytes)
       if (!r.eof() && ((*r.p) >> 5) == 6) {
-        uint8_t tb = *r.p++;
         uint64_t tag = 0;
-        if (!r.readUint(tb & 31, tag)) return false;
         std::vector<uint8_t> raw;
-        if (!r.readBytes(raw)) return false;
-        if (raw.size() >= 72) {
+        if (!r.readBytes(raw, &tag)) return false;
+        if (tag == 82 && raw.size() >= 72) {
+          // RFC 8746 tag 82: IEEE 754 binary64 little-endian array
           double kv[9];
           std::memcpy(kv, raw.data(), 72);
           info.fx = static_cast<float>(kv[0]);
           info.cx = static_cast<float>(kv[2]);
           info.fy = static_cast<float>(kv[4]);
           info.cy = static_cast<float>(kv[5]);
+        } else if (tag == 81 && raw.size() >= 72) {
+          // RFC 8746 tag 81: IEEE 754 binary64 big-endian array
+          double kv[9];
+          for (int idx = 0; idx < 9; ++idx) {
+            uint64_t bits = 0;
+            for (int b = 0; b < 8; ++b) bits = (bits << 8) | raw[idx * 8 + b];
+            std::memcpy(&kv[idx], &bits, 8);
+          }
+          info.fx = static_cast<float>(kv[0]);
+          info.cx = static_cast<float>(kv[2]);
+          info.fy = static_cast<float>(kv[4]);
+          info.cy = static_cast<float>(kv[5]);
+        } else {
+          return false;
         }
       } else {
         uint64_t ac = 0;
@@ -403,40 +452,61 @@ bool parseCameraInfoCbor(CborReader& r, RosCameraInfo& info) {
       if (!r.skipItem()) return false;
     }
   }
-  return info.fx > 0.0f && info.fy > 0.0f;
+  return std::isfinite(info.fx) && std::isfinite(info.fy) &&
+         std::isfinite(info.cx) && std::isfinite(info.cy) &&
+         info.fx > 0.0f && info.fy > 0.0f;
 }
 
 ParsedTopicKind classifyTopic(const std::string& topic, const TopicNames& t) {
-  if (topic == t.rgb) return ParsedTopicKind::RgbImage;
-  if (topic == t.depth) return ParsedTopicKind::DepthImage;
-  if (topic == t.rgbInfo || topic == t.depthInfo) return ParsedTopicKind::CameraInfo;
-  if (topic == t.odom) return ParsedTopicKind::Odometry;
-  if (topic == t.imu) return ParsedTopicKind::Imu;
+  if (!t.rgb.empty() && topic == t.rgb) return ParsedTopicKind::RgbImage;
+  if (!t.depth.empty() && topic == t.depth) return ParsedTopicKind::DepthImage;
+  if ((!t.rgbInfo.empty() && topic == t.rgbInfo) || (!t.depthInfo.empty() && topic == t.depthInfo)) {
+    return ParsedTopicKind::CameraInfo;
+  }
+  if (!t.odom.empty() && topic == t.odom) return ParsedTopicKind::Odometry;
+  if (!t.imu.empty() && topic == t.imu) return ParsedTopicKind::Imu;
   return ParsedTopicKind::None;
 }
 
-// Lightweight JSON helpers for non-image rosbridge topics (/odom, /imu, /camera_info)
+bool isWs(char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
 bool findJsonNumber(const std::string& s, const std::string& key, size_t startPos, size_t endPos, double& out) {
+  if (endPos > s.size() || startPos >= endPos) return false;
   std::string pat = "\"" + key + "\"";
   size_t pos = s.find(pat, startPos);
-  if (pos == std::string::npos || pos >= endPos) return false;
-  pos = s.find(':', pos + pat.size());
-  if (pos == std::string::npos || pos >= endPos) return false;
+  if (pos == std::string::npos || pos + pat.size() >= endPos) return false;
+  pos += pat.size();
+  while (pos < endPos && isWs(s[pos])) ++pos;
+  if (pos >= endPos || s[pos] != ':') return false;
   ++pos;
-  while (pos < endPos && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n')) ++pos;
+  while (pos < endPos && isWs(s[pos])) ++pos;
+  if (pos >= endPos) return false;
+  size_t numEnd = pos;
+  while (numEnd < endPos && !isWs(s[numEnd]) && s[numEnd] != ',' && s[numEnd] != '}' && s[numEnd] != ']') {
+    ++numEnd;
+  }
+  if (numEnd == pos) return false;
+  std::string token = s.substr(pos, numEnd - pos);
   char* endPtr = nullptr;
-  out = std::strtod(s.c_str() + pos, &endPtr);
-  return endPtr != s.c_str() + pos;
+  double val = std::strtod(token.c_str(), &endPtr);
+  if (endPtr != token.c_str() + token.size() || !std::isfinite(val)) return false;
+  out = val;
+  return true;
 }
 
 bool findJsonString(const std::string& s, const std::string& key, size_t startPos, std::string& out) {
   std::string pat = "\"" + key + "\"";
   size_t pos = s.find(pat, startPos);
   if (pos == std::string::npos) return false;
-  pos = s.find(':', pos + pat.size());
-  if (pos == std::string::npos) return false;
-  size_t q1 = s.find('"', pos + 1);
-  if (q1 == std::string::npos) return false;
+  pos += pat.size();
+  while (pos < s.size() && isWs(s[pos])) ++pos;
+  if (pos >= s.size() || s[pos] != ':') return false;
+  ++pos;
+  while (pos < s.size() && isWs(s[pos])) ++pos;
+  if (pos >= s.size() || s[pos] != '"') return false;
+  size_t q1 = pos;
   size_t q2 = s.find('"', q1 + 1);
   if (q2 == std::string::npos) return false;
   out = s.substr(q1 + 1, q2 - q1 - 1);
@@ -447,12 +517,27 @@ bool findJsonBlock(const std::string& s, const std::string& key, size_t startPos
   std::string pat = "\"" + key + "\"";
   size_t pos = s.find(pat, startPos);
   if (pos == std::string::npos) return false;
-  pos = s.find('{', pos + pat.size());
-  if (pos == std::string::npos) return false;
+  pos += pat.size();
+  while (pos < s.size() && isWs(s[pos])) ++pos;
+  if (pos >= s.size() || s[pos] != ':') return false;
+  ++pos;
+  while (pos < s.size() && isWs(s[pos])) ++pos;
+  if (pos >= s.size() || s[pos] != '{') return false;
+
   int depth = 0;
+  bool inString = false;
+  bool escaped = false;
   for (size_t i = pos; i < s.size(); ++i) {
-    if (s[i] == '{') ++depth;
-    else if (s[i] == '}') {
+    char c = s[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c == '\\') escaped = true;
+      else if (c == '"') inString = false;
+      continue;
+    }
+    if (c == '"') inString = true;
+    else if (c == '{') ++depth;
+    else if (c == '}') {
       --depth;
       if (depth == 0) {
         bStart = pos;
@@ -467,6 +552,7 @@ bool findJsonBlock(const std::string& s, const std::string& key, size_t startPos
 }  // namespace
 
 bool parseRosbridgeCbor(const uint8_t* data, size_t len, const TopicNames& topics, ParsedMessage& out) {
+  out = ParsedMessage{};
   if (!data || len == 0) return false;
   CborReader r{data, data + len};
   uint64_t count = 0;
@@ -514,6 +600,7 @@ bool parseRosbridgeCbor(const uint8_t* data, size_t len, const TopicNames& topic
 }
 
 bool parseRosbridgeJson(const std::string& json, const TopicNames& topics, ParsedMessage& out) {
+  out = ParsedMessage{};
   std::string op, topic;
   if (!findJsonString(json, "op", 0, op) || op != "publish") return false;
   if (!findJsonString(json, "topic", 0, topic)) return false;
@@ -555,59 +642,52 @@ bool parseRosbridgeJson(const std::string& json, const TopicNames& topics, Parse
     findJsonNumber(json, "w", os, oe, qw);
     out.odom.pose.R = Quatf{static_cast<float>(qx), static_cast<float>(qy),
                             static_cast<float>(qz), static_cast<float>(qw)}.toMat3();
-    return true;
+    return out.odom.pose.isFinite();
   }
 
   if (kind == ParsedTopicKind::Imu) {
     parseStamp(out.imu.stampSec);
     size_t os = 0, oe = 0;
     if (findJsonBlock(json, "orientation", ms, os, oe) && oe <= me) {
-      double qx = 0, qy = 0, qz = 0, qw = 1;
+      double qx = 0, qy = 0, qz = 0, qw = 0;
       findJsonNumber(json, "x", os, oe, qx);
       findJsonNumber(json, "y", os, oe, qy);
       findJsonNumber(json, "z", os, oe, qz);
       findJsonNumber(json, "w", os, oe, qw);
-      out.imu.orientation = Quatf{static_cast<float>(qx), static_cast<float>(qy),
-                                  static_cast<float>(qz), static_cast<float>(qw)}.normalized();
+      out.imu.orientation = {static_cast<float>(qx), static_cast<float>(qy),
+                             static_cast<float>(qz), static_cast<float>(qw)};
     }
-    size_t as = 0, ae = 0;
-    if (findJsonBlock(json, "linear_acceleration", ms, as, ae) && ae <= me) {
-      double ax = 0, ay = 0, az = 9.81;
-      findJsonNumber(json, "x", as, ae, ax);
-      findJsonNumber(json, "y", as, ae, ay);
-      findJsonNumber(json, "z", as, ae, az);
-      out.imu.linearAcceleration = {static_cast<float>(ax), static_cast<float>(ay), static_cast<float>(az)};
-    }
-    return true;
+    return out.imu.orientation.isFinite();
   }
 
   if (kind == ParsedTopicKind::CameraInfo) {
     double w = 0, h = 0;
-    findJsonNumber(json, "width", ms, me, w);
-    findJsonNumber(json, "height", ms, me, h);
-    out.cameraInfo.width = static_cast<uint32_t>(w);
-    out.cameraInfo.height = static_cast<uint32_t>(h);
+    if (findJsonNumber(json, "width", ms, me, w) && !safeToUint32(w, out.cameraInfo.width)) return false;
+    if (findJsonNumber(json, "height", ms, me, h) && !safeToUint32(h, out.cameraInfo.height)) return false;
     size_t kp = json.find("\"k\"", ms);
     if (kp == std::string::npos || kp >= me) kp = json.find("\"K\"", ms);
     if (kp == std::string::npos || kp >= me) return false;
     size_t lb = json.find('[', kp);
-    size_t rb = json.find(']', lb);
+    size_t rb = (lb == std::string::npos) ? std::string::npos : json.find(']', lb);
     if (lb == std::string::npos || rb == std::string::npos || rb > me) return false;
     double kv[9] = {0};
     const char* cur = json.c_str() + lb + 1;
     const char* lim = json.c_str() + rb;
     for (int i = 0; i < 9 && cur < lim; ++i) {
-      while (cur < lim && (*cur == ' ' || *cur == ',' || *cur == '\n')) ++cur;
+      while (cur < lim && (isWs(*cur) || *cur == ',')) ++cur;
+      if (cur >= lim) break;
       char* next = nullptr;
       kv[i] = std::strtod(cur, &next);
-      if (next == cur) break;
+      if (next == cur || !std::isfinite(kv[i])) break;
       cur = next;
     }
     out.cameraInfo.fx = static_cast<float>(kv[0]);
     out.cameraInfo.cx = static_cast<float>(kv[2]);
     out.cameraInfo.fy = static_cast<float>(kv[4]);
     out.cameraInfo.cy = static_cast<float>(kv[5]);
-    return out.cameraInfo.fx > 0.0f && out.cameraInfo.fy > 0.0f;
+    return std::isfinite(out.cameraInfo.fx) && std::isfinite(out.cameraInfo.fy) &&
+           std::isfinite(out.cameraInfo.cx) && std::isfinite(out.cameraInfo.cy) &&
+           out.cameraInfo.fx > 0.0f && out.cameraInfo.fy > 0.0f;
   }
 
   return false;

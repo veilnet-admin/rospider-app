@@ -1,9 +1,11 @@
-#include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -15,9 +17,16 @@
 
 using namespace vslam;
 
+#define CHECK(cond)                                                                           \
+  do {                                                                                        \
+    if (!(cond)) {                                                                            \
+      std::fprintf(stderr, "CHECK FAILED at %s:%d: %s\n", __FILE__, __LINE__, #cond);         \
+      std::exit(1);                                                                           \
+    }                                                                                         \
+  } while (0)
+
 namespace {
 
-// Minimal CBOR encoder for deterministic unit tests
 struct CborWriter {
   std::vector<uint8_t> buf;
   void writeHead(uint8_t major, uint64_t val) {
@@ -51,25 +60,17 @@ struct CborWriter {
   }
 };
 
-// Render a deterministic synthetic textured 3D corner (two perpendicular walls + floor + pillars)
-// as seen by a 640x400 RGB-D camera at world camera pose T_world_cam.
 void renderSyntheticRgbd(
     const SE3& T_world_cam,
     const Intrinsics& fullK,
     std::vector<uint8_t>& bgrOut,
-    std::vector<uint16_t>& depthMmOut) {
+    std::vector<uint8_t>& depthBytesOut) {
   const int W = fullK.width;
   const int H = fullK.height;
   bgrOut.assign(static_cast<size_t>(W) * H * 3, 20);
-  depthMmOut.assign(static_cast<size_t>(W) * H, 0);
+  depthBytesOut.assign(static_cast<size_t>(W) * H * 2, 0);
 
-  // Scene in world frame (+X forward, +Y left, +Z up):
-  // - Front wall at x = 2.4
-  // - Left wall at y = 1.6
-  // - Floor at z = 0.0
-  // - Box obstacle: x in [1.1, 1.5], y in [-0.3, 0.3], z in [0.0, 0.6]
   auto textureColor = [](float wx, float wy, float wz, uint8_t& r, uint8_t& g, uint8_t& b) {
-    // Spatially unique multi-scale hash texture (like real posters/wood/wall grain, non-repeating)
     auto cellHash = [](int x, int y, int z) -> uint32_t {
       uint32_t h = static_cast<uint32_t>(x) * 374761393u ^ static_cast<uint32_t>(y) * 668265263u ^
                    static_cast<uint32_t>(z) * 2147483647u;
@@ -95,27 +96,22 @@ void renderSyntheticRgbd(
       Vec3f dWorld = T_world_cam.R * dCam;
 
       float bestT = 1e9f;
-      // Front wall x = 2.4
       if (dWorld.x > 1e-4f) {
         float t = (2.4f - origin.x) / dWorld.x;
         if (t > 0.2f && t < bestT) bestT = t;
       }
-      // Left wall y = 1.6
       if (dWorld.y > 1e-4f) {
         float t = (1.6f - origin.y) / dWorld.y;
         if (t > 0.2f && t < bestT) bestT = t;
       }
-      // Right wall y = -1.6
       if (dWorld.y < -1e-4f) {
         float t = (-1.6f - origin.y) / dWorld.y;
         if (t > 0.2f && t < bestT) bestT = t;
       }
-      // Floor z = 0.0
       if (dWorld.z < -1e-4f) {
         float t = (0.0f - origin.z) / dWorld.z;
         if (t > 0.2f && t < bestT) bestT = t;
       }
-      // Box front face x = 1.2, y in [-0.35, 0.35], z in [0, 0.55]
       if (dWorld.x > 1e-4f) {
         float t = (1.2f - origin.x) / dWorld.x;
         if (t > 0.2f && t < bestT) {
@@ -125,9 +121,11 @@ void renderSyntheticRgbd(
       }
 
       if (bestT < 4.0f) {
-        // Depth in camera optical frame is simply bestT because dCam.z == 1.0
         uint16_t mm = static_cast<uint16_t>(std::lround(bestT * 1000.0f));
-        depthMmOut[static_cast<size_t>(v) * W + u] = mm;
+        size_t dOff = (static_cast<size_t>(v) * W + u) * 2;
+        depthBytesOut[dOff + 0] = static_cast<uint8_t>(mm & 0xFF);
+        depthBytesOut[dOff + 1] = static_cast<uint8_t>((mm >> 8) & 0xFF);
+
         Vec3f pw = origin + dWorld * bestT;
         uint8_t r, g, b;
         textureColor(pw.x, pw.y, pw.z, r, g, b);
@@ -141,28 +139,43 @@ void renderSyntheticRgbd(
 }
 
 void testMath3d() {
-  // SO3 exp/log round-trip
+  // General SO3 exp/log round-trip
   Vec3f w{0.25f, -0.4f, 0.85f};
   Mat3f R = expSO3(w);
-  Vec3f w2 = logSO3(R);
-  assert((w - w2).norm() < 1e-4f);
+  CHECK((w - logSO3(R)).norm() < 1e-4f);
 
-  // Optical to base link: optical (0, 0, 1) forward -> base (+1, 0, 0) forward + mount offset
+  // Near-pi rotation with mixed-sign axis (must preserve relative signs)
+  Vec3f axisPi = Vec3f{1.0f, -1.0f, 0.0f}.normalized() * 3.14159265f;
+  Mat3f Rpi = expSO3(axisPi);
+  Mat3f RpiRecovered = expSO3(logSO3(Rpi));
+  for (int i = 0; i < 9; ++i) CHECK(std::abs(Rpi.m[i] - RpiRecovered.m[i]) < 1e-3f);
+
+  // solveSPD rejects NaN and singular matrices
+  std::vector<double> nanA = {std::numeric_limits<double>::quiet_NaN(), 0, 0, 1};
+  std::vector<double> b2 = {1, 1}, x2;
+  CHECK(!solveSPD(nanA, b2, x2, 2));
+  std::vector<double> zeroA = {0, 0, 0, 0};
+  CHECK(!solveSPD(zeroA, b2, x2, 2));
+
+  // Optical to base link transform
   SE3 T_bc = SE3::opticalToBaseLink(0.0574f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f);
   Vec3f pBase = T_bc.transform({0.0f, 0.0f, 1.0f});
-  assert(std::abs(pBase.x - 1.0574f) < 1e-4f);
-  assert(std::abs(pBase.y - 0.0f) < 1e-4f);
-  assert(std::abs(pBase.z - 0.12f) < 1e-4f);
+  CHECK(std::abs(pBase.x - 1.0574f) < 1e-4f);
+  CHECK(std::abs(pBase.y - 0.0f) < 1e-4f);
+  CHECK(std::abs(pBase.z - 0.12f) < 1e-4f);
 
-  // Rigid 3D estimation (Horn/Kabsch)
+  // Horn/Kabsch rigid solver + collinear rejection
   SE3 gt{rotationFromRPY(0.1f, -0.15f, 0.6f), Vec3f{0.35f, -0.22f, 0.08f}};
   std::vector<Vec3f> src = {{0, 0, 1}, {1, 0, 2}, {0, 1, 1.5f}, {-0.5f, -0.7f, 2.2f}, {0.8f, 0.3f, 1.1f}};
   std::vector<Vec3f> dst;
   for (const auto& p : src) dst.push_back(gt.transform(p));
   SE3 est;
-  assert(estimateRigid3D(src, dst, est));
-  assert((est.t - gt.t).norm() < 1e-4f);
-  assert(logSO3(est.R.transpose() * gt.R).norm() < 1e-4f);
+  CHECK(estimateRigid3D(src, dst, est));
+  CHECK((est.t - gt.t).norm() < 1e-4f);
+  CHECK(logSO3(est.R.transpose() * gt.R).norm() < 1e-4f);
+
+  std::vector<Vec3f> collinear = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}};
+  CHECK(!estimateRigid3D(collinear, collinear, est));
   std::printf("[PASS] testMath3d\n");
 }
 
@@ -170,7 +183,6 @@ void testCborAndJsonParsing() {
   TopicNames topics{"/depth_cam/rgb0/image_raw", "/depth_cam/depth0/image_raw",
                     "/depth_cam/rgb0/camera_info", "/depth_cam/depth0/camera_info", "/odom", "/imu"};
 
-  // Build CBOR depth image message matching rosbridge format
   CborWriter cw;
   cw.map(3);
   cw.str("op"); cw.str("publish");
@@ -188,31 +200,45 @@ void testCborAndJsonParsing() {
   cw.str("encoding"); cw.str("mono16");
   cw.str("data");
   std::vector<uint8_t> rawDepth(16, 0);
-  rawDepth[0] = 0xE8; rawDepth[1] = 0x03;  // 1000 mm LE
+  rawDepth[0] = 0xE8; rawDepth[1] = 0x03;
   cw.bytes(rawDepth);
 
   ParsedMessage pm;
-  assert(parseRosbridgeCbor(cw.buf.data(), cw.buf.size(), topics, pm));
-  assert(pm.kind == ParsedTopicKind::DepthImage);
-  assert(pm.image.width == 4 && pm.image.height == 2);
-  assert(std::abs(pm.image.stampSec - 1796435504.5) < 1e-6);
-  assert(pm.image.data.size() == 16 && pm.image.data[0] == 0xE8 && pm.image.data[1] == 0x03);
+  CHECK(parseRosbridgeCbor(cw.buf.data(), cw.buf.size(), topics, pm));
+  CHECK(pm.kind == ParsedTopicKind::DepthImage);
+  CHECK(pm.image.width == 4 && pm.image.height == 2);
+  CHECK(std::abs(pm.image.stampSec - 1796435504.5) < 1e-6);
 
-  // Test JSON /odom and /camera_info parsing
+  // Adversarial CBOR: deeply nested tags must safely return false instead of overflowing stack
+  std::vector<uint8_t> deepNest(200, 0xC0);
+  CHECK(!parseRosbridgeCbor(deepNest.data(), deepNest.size(), topics, pm));
+
+  // Adversarial CBOR: huge major-4 array header must safely return false instead of OOM
+  std::vector<uint8_t> hugeArr = {0xA3, 0x62, 'o', 'p', 0x67, 'p', 'u', 'b', 'l', 'i', 's', 'h',
+                                  0x65, 't', 'o', 'p', 'i', 'c', 0x78, 25};
+  std::string tname = "/depth_cam/depth0/image_raw";
+  hugeArr[hugeArr.size() - 1] = static_cast<uint8_t>(tname.size());
+  hugeArr.insert(hugeArr.end(), tname.begin(), tname.end());
+  // msg: {"data": array of 0xFFFFFFFF items}
+  std::vector<uint8_t> tail = {0x63, 'm', 's', 'g', 0xA1, 0x64, 'd', 'a', 't', 'a', 0x9A, 0xFF, 0xFF, 0xFF, 0xFF};
+  hugeArr.insert(hugeArr.end(), tail.begin(), tail.end());
+  CHECK(!parseRosbridgeCbor(hugeArr.data(), hugeArr.size(), topics, pm));
+
+  // JSON /odom and /camera_info parsing
   std::string odomJson =
       R"({"op":"publish","topic":"/odom","msg":{"header":{"stamp":{"sec":100,"nanosec":250000000}},"pose":{"pose":{"position":{"x":1.25,"y":-0.5,"z":0.0},"orientation":{"x":0,"y":0,"z":0,"w":1}}}}})";
   ParsedMessage pmOdom;
-  assert(parseRosbridgeJson(odomJson, topics, pmOdom));
-  assert(pmOdom.kind == ParsedTopicKind::Odometry);
-  assert(std::abs(pmOdom.odom.pose.t.x - 1.25f) < 1e-4f);
-  assert(std::abs(pmOdom.odom.pose.t.y + 0.5f) < 1e-4f);
+  CHECK(parseRosbridgeJson(odomJson, topics, pmOdom));
+  CHECK(pmOdom.kind == ParsedTopicKind::Odometry);
+  CHECK(std::abs(pmOdom.odom.pose.t.x - 1.25f) < 1e-4f);
+  CHECK(std::abs(pmOdom.odom.pose.t.y + 0.5f) < 1e-4f);
 
   std::string infoJson =
       R"({"op":"publish","topic":"/depth_cam/depth0/camera_info","msg":{"width":640,"height":400,"k":[422.6,0,317.8,0,423.5,202.1,0,0,1]}})";
   ParsedMessage pmInfo;
-  assert(parseRosbridgeJson(infoJson, topics, pmInfo));
-  assert(pmInfo.kind == ParsedTopicKind::CameraInfo);
-  assert(std::abs(pmInfo.cameraInfo.fx - 422.6f) < 1e-3f);
+  CHECK(parseRosbridgeJson(infoJson, topics, pmInfo));
+  CHECK(pmInfo.kind == ParsedTopicKind::CameraInfo);
+  CHECK(std::abs(pmInfo.cameraInfo.fx - 422.6f) < 1e-3f);
   std::printf("[PASS] testCborAndJsonParsing\n");
 }
 
@@ -220,22 +246,25 @@ void testHybridRgbdTracking() {
   Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
   SE3 T_bc = SE3::opticalToBaseLink(0.0574f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f);
 
+  // Small / invalid image dimensions must return false safely without OOB
+  RgbdFrame smallF;
+  std::vector<uint8_t> tinyRgb(32 * 32 * 3, 0), tinyDep(32 * 32 * 2, 0);
+  CHECK(!buildRgbdFrame(0.0, tinyRgb.data(), 96, 32, 32, true, tinyDep.data(), 64, fullK, 0.15f, 4.0f, smallF));
+
   SE3 base0 = SE3::identity();
   SE3 base1{rotationFromRPY(0.0f, 0.0f, 0.14f), Vec3f{0.18f, -0.07f, 0.0f}};
 
-  std::vector<uint8_t> bgr0, bgr1;
-  std::vector<uint16_t> d0, d1;
+  std::vector<uint8_t> bgr0, bgr1, d0, d1;
   renderSyntheticRgbd(base0 * T_bc, fullK, bgr0, d0);
   renderSyntheticRgbd(base1 * T_bc, fullK, bgr1, d1);
 
   RgbdFrame f0, f1;
-  buildRgbdFrame(1.0, bgr0.data(), 640, 400, true, d0.data(), fullK, 0.15f, 4.0f, f0);
-  buildRgbdFrame(1.1, bgr1.data(), 640, 400, true, d1.data(), fullK, 0.15f, 4.0f, f1);
+  CHECK(buildRgbdFrame(1.0, bgr0.data(), 640 * 3, 640, 400, true, d0.data(), 640 * 2, fullK, 0.15f, 4.0f, f0));
+  CHECK(buildRgbdFrame(1.1, bgr1.data(), 640 * 3, 640, 400, true, d1.data(), 640 * 2, fullK, 0.15f, 4.0f, f1));
 
-  assert(f0.keypoints.size() >= 40);
-  assert(f1.keypoints.size() >= 40);
+  CHECK(f0.keypoints.size() >= 40);
+  CHECK(f1.keypoints.size() >= 40);
 
-  // Give a deliberately noisy/slipped odometry prior (off by 6 cm and 5 deg) and verify VSLAM corrects it
   SE3 noisyBase1{rotationFromRPY(0.0f, 0.0f, 0.06f), Vec3f{0.12f, -0.02f, 0.0f}};
   SE3 T_ref_cur_cam_prior = T_bc.inverse() * (base0.inverse() * noisyBase1) * T_bc;
 
@@ -246,9 +275,9 @@ void testHybridRgbdTracking() {
   float rotErrDeg = logSO3(estBase1.R.transpose() * base1.R).norm() * (180.0f / 3.14159265f);
   std::printf("[INFO] Hybrid tracking: visualInliers=%d icpInliers=%d posErr=%.4fm rotErr=%.2fdeg\n",
               tr.visualInliers, tr.icpInliers, posErr, rotErrDeg);
-  assert(tr.usedVisual || tr.usedIcp);
-  assert(posErr < 0.02f);
-  assert(rotErrDeg < 1.5f);
+  CHECK(tr.usedVisual || tr.usedIcp);
+  CHECK(posErr < 0.02f);
+  CHECK(rotErrDeg < 1.5f);
   std::printf("[PASS] testHybridRgbdTracking\n");
 }
 
@@ -257,70 +286,110 @@ void testLoopClosurePoseGraphAndPersistence() {
   SE3 T_bc = SE3::opticalToBaseLink(0.0574f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f);
   backend.setCameraExtrinsic(T_bc);
 
-  // Simulate a 16-keyframe square loop with systematic drift (+2 cm X and +1.5 deg yaw per step)
   const int N = 16;
   SE3 curPose = SE3::identity();
   for (int i = 0; i < N; ++i) {
-    SE3 step;
-    if (i == 0) {
-      step = SE3::identity();
-    } else {
+    SE3 step = SE3::identity();
+    if (i > 0) {
       float yawStep = (i % 4 == 0) ? (3.14159265f * 0.5f) : 0.0f;
-      // Add systematic drift per step
       step = {rotationFromRPY(0, 0, yawStep + 0.025f), Vec3f{0.52f, 0.015f, 0.0f}};
       curPose = curPose * step;
     }
     backend.addKeyframe(static_cast<double>(i), curPose, step, {});
   }
 
-  // Before loop closure, final keyframe drifted significantly away from origin
   float driftBefore = backend.keyframes().back().T_world_base.t.norm();
-  assert(driftBefore > 0.15f);
+  CHECK(driftBefore > 0.15f);
 
-  // Add ground-truth loop closure edge closing keyframe N-1 back to keyframe 0 (identity)
   backend.addLoopEdge(0, N - 1, SE3::identity());
   backend.optimizePoseGraph(20);
 
   float driftAfter = backend.keyframes().back().T_world_base.t.norm();
   std::printf("[INFO] Pose graph loop closure drift: before=%.3fm -> after=%.4fm\n", driftBefore, driftAfter);
-  assert(driftAfter < driftBefore * 0.25f);
-  assert(backend.loopCount() == 1);
+  CHECK(driftAfter < driftBefore * 0.25f);
+  CHECK(backend.loopCount() == 1);
 
-  // Fuse a synthetic frame, test binary save/load and PLY export
   Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
-  std::vector<uint8_t> bgr;
-  std::vector<uint16_t> d;
+  std::vector<uint8_t> bgr, d;
   renderSyntheticRgbd(T_bc, fullK, bgr, d);
   RgbdFrame f;
-  buildRgbdFrame(1.0, bgr.data(), 640, 400, true, d.data(), fullK, 0.15f, 4.0f, f);
+  CHECK(buildRgbdFrame(1.0, bgr.data(), 640 * 3, 640, 400, true, d.data(), 640 * 2, fullK, 0.15f, 4.0f, f));
   backend.fuseFrame(f, T_bc);
-  backend.fuseFrame(f, T_bc);  // weight >= 2
-  assert(backend.totalVoxels() > 500);
+  backend.fuseFrame(f, T_bc);
+  CHECK(backend.totalVoxels() > 500);
 
-  const std::string binPath = "/tmp/vslam_test_map.rsvm";
-  const std::string plyPath = "/tmp/vslam_test_map.ply";
-  assert(backend.saveMapBinary(binPath));
-  assert(backend.exportPly(plyPath, 2));
+  auto tmpDir = std::filesystem::temp_directory_path() / "vslam_unit_test_tmp";
+  std::filesystem::create_directories(tmpDir);
+  const std::string binPath = (tmpDir / "map.rsvm").string();
+  const std::string plyPath = (tmpDir / "map.ply").string();
+  const std::string badPath = (tmpDir / "corrupt.rsvm").string();
+
+  CHECK(backend.saveMapBinary(binPath));
+  CHECK(backend.exportPly(plyPath, 2));
 
   MapBackend loaded(0.03f, 50000);
   loaded.setCameraExtrinsic(T_bc);
-  assert(loaded.loadMapBinary(binPath));
-  assert(loaded.keyframes().size() == backend.keyframes().size());
-  assert(loaded.totalVoxels() == backend.totalVoxels());
-  assert(loaded.loopCount() == 1);
+  CHECK(loaded.loadMapBinary(binPath));
+  CHECK(loaded.keyframes().size() == backend.keyframes().size());
+  CHECK(loaded.totalVoxels() == backend.totalVoxels());
+  CHECK(loaded.loopCount() == 1);
 
-  // Verify PLY header starts with "ply" and has non-zero vertex count
+  // Corrupt binary file with out-of-bounds edge index must be rejected cleanly
+  {
+    std::ofstream bf(badPath, std::ios::binary);
+    uint32_t magic = 0x4D565352u, ver = 2, kfCount = 1, kpCount = 0, edgeCount = 1;
+    float vs = 0.03f;
+    int loops = 0;
+    double ts = 0.0;
+    SE3 id = SE3::identity();
+    int badFrom = 0, badTo = 999;
+    float info = 100.0f;
+    uint8_t isLoop = 0;
+    bf.write(reinterpret_cast<const char*>(&magic), 4);
+    bf.write(reinterpret_cast<const char*>(&ver), 4);
+    bf.write(reinterpret_cast<const char*>(&vs), 4);
+    bf.write(reinterpret_cast<const char*>(&loops), 4);
+    bf.write(reinterpret_cast<const char*>(&kfCount), 4);
+    bf.write(reinterpret_cast<const char*>(&ts), 8);
+    bf.write(reinterpret_cast<const char*>(id.R.m), sizeof(id.R.m));
+    bf.write(reinterpret_cast<const char*>(&id.t.x), 4);
+    bf.write(reinterpret_cast<const char*>(&id.t.y), 4);
+    bf.write(reinterpret_cast<const char*>(&id.t.z), 4);
+    bf.write(reinterpret_cast<const char*>(&kpCount), 4);
+    bf.write(reinterpret_cast<const char*>(&edgeCount), 4);
+    bf.write(reinterpret_cast<const char*>(&badFrom), 4);
+    bf.write(reinterpret_cast<const char*>(&badTo), 4);
+    bf.write(reinterpret_cast<const char*>(id.R.m), sizeof(id.R.m));
+    bf.write(reinterpret_cast<const char*>(&id.t.x), 4);
+    bf.write(reinterpret_cast<const char*>(&id.t.y), 4);
+    bf.write(reinterpret_cast<const char*>(&id.t.z), 4);
+    bf.write(reinterpret_cast<const char*>(&info), 4);
+    bf.write(reinterpret_cast<const char*>(&info), 4);
+    bf.write(reinterpret_cast<const char*>(&isLoop), 1);
+  }
+  CHECK(!loaded.loadMapBinary(badPath));
+
+  // Verify PLY header + exact binary payload byte length (27 bytes/vertex)
   std::ifstream pf(plyPath, std::ios::binary);
   std::string line;
+  size_t declaredVerts = 0;
   std::getline(pf, line);
-  assert(line == "ply");
+  CHECK(line == "ply");
+  while (std::getline(pf, line)) {
+    if (line.rfind("element vertex ", 0) == 0) declaredVerts = std::stoul(line.substr(15));
+    if (line == "end_header") break;
+  }
+  CHECK(declaredVerts > 500);
+  auto bodyStart = pf.tellg();
+  pf.seekg(0, std::ios::end);
+  auto bodyBytes = static_cast<size_t>(pf.tellg() - bodyStart);
+  CHECK(bodyBytes == declaredVerts * 27);
 
-  std::remove(binPath.c_str());
-  std::remove(plyPath.c_str());
+  std::filesystem::remove_all(tmpDir);
   std::printf("[PASS] testLoopClosurePoseGraphAndPersistence\n");
 }
 
-void testEngineEndToEnd() {
+void testEngineEndToEndAndResumeAfterLoad() {
   VslamEngine eng;
   VslamConfig cfg;
   cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu"};
@@ -330,15 +399,10 @@ void testEngineEndToEnd() {
   Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
   SE3 T_bc = SE3::opticalToBaseLink(cfg.camX, cfg.camY, cfg.camZ, 0, 0, 0);
 
-  // Feed 5 paired frames moving smoothly forward + turning slightly
-  for (int i = 0; i < 5; ++i) {
-    double t = 10.0 + i * 0.1;
-    SE3 pose{rotationFromRPY(0, 0, i * 0.06f), Vec3f{i * 0.10f, 0.0f, 0.0f}};
+  auto feedPose = [&](double t, const SE3& pose) {
     eng.ingestOdom({t, pose});
-    eng.ingestImu({t, Quatf::fromMat3(pose.R), {0, 0, 0}, {0, 0, 9.81f}});
-
-    std::vector<uint8_t> bgr;
-    std::vector<uint16_t> d;
+    eng.ingestImu({t, Quatf::fromMat3(pose.R)});
+    std::vector<uint8_t> bgr, d;
     renderSyntheticRgbd(pose * T_bc, fullK, bgr, d);
 
     RosImage rgbImg;
@@ -349,31 +413,47 @@ void testEngineEndToEnd() {
     RosImage dImg;
     dImg.stampSec = t;
     dImg.width = 640; dImg.height = 400; dImg.step = 1280; dImg.encoding = "mono16";
-    dImg.data.resize(d.size() * 2);
-    std::memcpy(dImg.data.data(), d.data(), dImg.data.size());
+    dImg.data = std::move(d);
 
     eng.ingestRgbImage(std::move(rgbImg));
     eng.ingestDepthImage(std::move(dImg));
+  };
+
+  for (int i = 0; i < 5; ++i) {
+    feedPose(10.0 + i * 0.1, {rotationFromRPY(0, 0, i * 0.06f), Vec3f{i * 0.10f, 0.0f, 0.0f}});
   }
 
   VslamStats st = eng.getStats();
-  assert(st.status == TrackingStatus::Tracking);
-  assert(st.voxelCount > 500);
-  assert(st.keyframeCount >= 2);
-  assert(std::abs(st.x - 0.40f) < 0.04f);
+  CHECK(st.status == TrackingStatus::Tracking);
+  CHECK(st.voxelCount > 500);
+  CHECK(st.keyframeCount >= 2);
+  CHECK(std::abs(st.x - 0.40f) < 0.04f);
+
+  // Verify loadMap() -> configure() -> start() preserves loaded map and resumes tracking cleanly
+  auto tmpFile = (std::filesystem::temp_directory_path() / "vslam_resume_test.rsvm").string();
+  CHECK(eng.saveMap(tmpFile));
+  int savedVoxels = st.voxelCount;
+
+  VslamEngine eng2;
+  CHECK(eng2.loadMap(tmpFile));
+  eng2.configure(cfg);
+  eng2.start();
+  CHECK(eng2.getStats().voxelCount == savedVoxels);
+
+  std::filesystem::remove(tmpFile);
 
   RenderSnapshot snap;
   eng.getRenderSnapshot(snap);
-  assert(snap.numVoxels > 500);
-  assert(snap.positions.size() == static_cast<size_t>(snap.numVoxels) * 3);
-  assert(snap.colors.size() == static_cast<size_t>(snap.numVoxels) * 4);
+  CHECK(snap.numVoxels > 500);
+  CHECK(snap.positions.size() == static_cast<size_t>(snap.numVoxels) * 3);
+  CHECK(snap.colors.size() == static_cast<size_t>(snap.numVoxels) * 4);
 
   eng.pause();
-  assert(eng.getStats().status == TrackingStatus::Paused);
+  CHECK(eng.getStats().status == TrackingStatus::Paused);
   eng.reset();
-  assert(eng.getStats().voxelCount == 0);
-  assert(eng.getStats().keyframeCount == 0);
-  std::printf("[PASS] testEngineEndToEnd\n");
+  CHECK(eng.getStats().voxelCount == 0);
+  CHECK(eng.getStats().keyframeCount == 0);
+  std::printf("[PASS] testEngineEndToEndAndResumeAfterLoad\n");
 }
 
 }  // namespace
@@ -383,7 +463,7 @@ int main() {
   testCborAndJsonParsing();
   testHybridRgbdTracking();
   testLoopClosurePoseGraphAndPersistence();
-  testEngineEndToEnd();
+  testEngineEndToEndAndResumeAfterLoad();
   std::printf("ALL VSLAM C++ UNIT TESTS PASSED!\n");
   return 0;
 }

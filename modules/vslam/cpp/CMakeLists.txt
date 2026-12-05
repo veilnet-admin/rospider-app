@@ -12,7 +12,8 @@ add_library(vslam_native SHARED
   vslam_jni.cpp
 )
 
-target_compile_options(vslam_native PRIVATE -O3 -ffast-math -Wall -Wextra)
+# Preserve IEEE-754 finite/NaN checks (do not use -ffast-math in a shared library)
+target_compile_options(vslam_native PRIVATE -O3 -fno-math-errno -fno-trapping-math -Wall -Wextra)
 
 find_library(log-lib log)
 target_link_libraries(vslam_native ${log-lib})

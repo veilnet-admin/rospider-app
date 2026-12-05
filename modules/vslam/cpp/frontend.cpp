@@ -2,12 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <cstring>
 
 namespace vslam {
 namespace {
 
-// Deterministic 256-pair BRIEF sampling pattern within [-12, 12] radius (generated from fixed PRNG).
 struct BriefPattern {
   int8_t x1[256];
   int8_t y1[256];
@@ -18,7 +17,6 @@ struct BriefPattern {
     uint32_t s = 0x5A17BEEFu;
     auto next = [&]() -> int8_t {
       s = s * 1664525u + 1013904223u;
-      // Box-like Gaussian approximation centered in [-11, 11]
       int a = static_cast<int>((s >> 16) % 13) - 6;
       s = s * 1664525u + 1013904223u;
       int b = static_cast<int>((s >> 16) % 11) - 5;
@@ -48,7 +46,6 @@ inline int hamming256(const std::array<uint64_t, 4>& a, const std::array<uint64_
          __builtin_popcountll(a[3] ^ b[3]);
 }
 
-// FAST-9 circle offsets (radius 3)
 constexpr int kFastDx[16] = {0, 1, 2, 3, 3, 3, 2, 1, 0, -1, -2, -3, -3, -3, -2, -1};
 constexpr int kFastDy[16] = {-3, -3, -2, -1, 0, 1, 2, 3, 3, 3, 2, 1, 0, -1, -2, -3};
 
@@ -57,7 +54,6 @@ float fast9Score(const uint8_t* img, int w, int x, int y, int threshold) {
   const int hi = c + threshold;
   const int lo = c - threshold;
 
-  // Quick compass rejection on 0, 4, 8, 12
   int p0 = img[(y - 3) * w + x];
   int p4 = img[y * w + (x + 3)];
   int p8 = img[(y + 3) * w + x];
@@ -92,19 +88,18 @@ float fast9Score(const uint8_t* img, int w, int x, int y, int threshold) {
   return static_cast<float>(score);
 }
 
-inline int sampleBox3x3(const uint8_t* gray, int w, int h, int x, int y) {
-  int x0 = std::max(0, x - 1), x1 = std::min(w - 1, x + 1);
-  int y0 = std::max(0, y - 1), y1 = std::min(h - 1, y + 1);
-  int sum = 0;
-  for (int yy = y0; yy <= y1; ++yy) {
-    const uint8_t* row = gray + yy * w;
-    sum += row[x0] + row[x] + row[x1];
-  }
-  return sum;
+// Fast unrolled 3x3 box sum; caller guarantees 1 <= x <= w-2 and 1 <= y <= h-2.
+inline int sampleBox3x3Unchecked(const uint8_t* gray, int w, int x, int y) {
+  const uint8_t* r0 = gray + (y - 1) * w + x;
+  const uint8_t* r1 = r0 + w;
+  const uint8_t* r2 = r1 + w;
+  return r0[-1] + r0[0] + r0[1] +
+         r1[-1] + r1[0] + r1[1] +
+         r2[-1] + r2[0] + r2[1];
 }
 
 void computeRbrief(const uint8_t* gray, int w, int h, int cx, int cy, std::array<uint64_t, 4>& desc) {
-  // Intensity centroid orientation over radius 7
+  // Intensity centroid orientation over radius 6
   float m10 = 0.0f, m01 = 0.0f;
   for (int dy = -6; dy <= 6; ++dy) {
     const uint8_t* row = gray + (cy + dy) * w + cx;
@@ -122,36 +117,58 @@ void computeRbrief(const uint8_t* gray, int w, int h, int cx, int cy, std::array
 
   const auto& pat = briefPattern();
   desc = {0, 0, 0, 0};
+  const int maxX = w - 2;
+  const int maxY = h - 2;
   for (int i = 0; i < 256; ++i) {
-    int rx1 = std::clamp(cx + static_cast<int>(std::lround(pat.x1[i] * ca - pat.y1[i] * sa)), 1, w - 2);
-    int ry1 = std::clamp(cy + static_cast<int>(std::lround(pat.x1[i] * sa + pat.y1[i] * ca)), 1, h - 2);
-    int rx2 = std::clamp(cx + static_cast<int>(std::lround(pat.x2[i] * ca - pat.y2[i] * sa)), 1, w - 2);
-    int ry2 = std::clamp(cy + static_cast<int>(std::lround(pat.x2[i] * sa + pat.y2[i] * ca)), 1, h - 2);
-    if (sampleBox3x3(gray, w, h, rx1, ry1) < sampleBox3x3(gray, w, h, rx2, ry2)) {
+    int rx1 = std::clamp(cx + static_cast<int>(std::lround(pat.x1[i] * ca - pat.y1[i] * sa)), 1, maxX);
+    int ry1 = std::clamp(cy + static_cast<int>(std::lround(pat.x1[i] * sa + pat.y1[i] * ca)), 1, maxY);
+    int rx2 = std::clamp(cx + static_cast<int>(std::lround(pat.x2[i] * ca - pat.y2[i] * sa)), 1, maxX);
+    int ry2 = std::clamp(cy + static_cast<int>(std::lround(pat.x2[i] * sa + pat.y2[i] * ca)), 1, maxY);
+    if (sampleBox3x3Unchecked(gray, w, rx1, ry1) < sampleBox3x3Unchecked(gray, w, rx2, ry2)) {
       desc[i >> 6] |= (uint64_t(1) << (i & 63));
     }
   }
 }
 
+inline uint16_t readU16LE(const uint8_t* p) {
+  return static_cast<uint16_t>(uint16_t(p[0]) | (uint16_t(p[1]) << 8));
+}
+
 }  // namespace
 
-void buildRgbdFrame(
+bool buildRgbdFrame(
     double stampSec,
     const uint8_t* rawRgb,
+    uint32_t rgbStepBytes,
     int rawWidth,
     int rawHeight,
     bool isBgr,
-    const uint16_t* rawDepthMm,
+    const uint8_t* rawDepthBytes,
+    uint32_t depthStepBytes,
     const Intrinsics& fullK,
     float minDepthM,
     float maxDepthM,
     RgbdFrame& out) {
+  constexpr int kMargin = 14;
+  constexpr int kGridX = 8;
+  constexpr int kGridY = 5;
+
   const int w = rawWidth / 2;
   const int h = rawHeight / 2;
+  if (!rawRgb || !rawDepthBytes || rawWidth < 2 * (2 * kMargin + kGridX) || rawHeight < 2 * (2 * kMargin + kGridY)) {
+    return false;
+  }
+  if (!std::isfinite(fullK.fx) || !std::isfinite(fullK.fy) || fullK.fx <= 1.0f || fullK.fy <= 1.0f) {
+    return false;
+  }
+  if (rgbStepBytes < static_cast<uint32_t>(rawWidth) * 3u || depthStepBytes < static_cast<uint32_t>(rawWidth) * 2u) {
+    return false;
+  }
+
   out.stampSec = stampSec;
   out.width = w;
   out.height = h;
-  out.K = {w, h, fullK.fx * 0.5f, fullK.fy * 0.5f, fullK.cx * 0.5f, fullK.cy * 0.5f};
+  out.K = {w, h, fullK.fx * 0.5f, fullK.fy * 0.5f, (fullK.cx - 0.5f) * 0.5f, (fullK.cy - 0.5f) * 0.5f};
 
   const size_t n = static_cast<size_t>(w) * h;
   out.gray.resize(n);
@@ -167,30 +184,42 @@ void buildRgbdFrame(
   const float invFx = 1.0f / out.K.fx;
   const float invFy = 1.0f / out.K.fy;
 
-  // 2x2 downsample RGB (box) and Depth (valid median / nearest-inlier to drop flying edge pixels)
+  // 2x2 downsample RGB (box) and Depth (valid median with edge-jump rejection)
   for (int y = 0; y < h; ++y) {
     const int sy = y * 2;
+    const uint8_t* rgbRow0 = rawRgb + static_cast<size_t>(sy) * rgbStepBytes;
+    const uint8_t* rgbRow1 = rgbRow0 + rgbStepBytes;
+    const uint8_t* depRow0 = rawDepthBytes + static_cast<size_t>(sy) * depthStepBytes;
+    const uint8_t* depRow1 = depRow0 + depthStepBytes;
+
     for (int x = 0; x < w; ++x) {
       const int sx = x * 2;
-      int rSum = 0, gSum = 0, bSum = 0;
+      const uint8_t* c00 = rgbRow0 + sx * 3;
+      const uint8_t* c01 = c00 + 3;
+      const uint8_t* c10 = rgbRow1 + sx * 3;
+      const uint8_t* c11 = c10 + 3;
+
+      int rSum, gSum, bSum;
+      if (isBgr) {
+        bSum = c00[0] + c01[0] + c10[0] + c11[0];
+        gSum = c00[1] + c01[1] + c10[1] + c11[1];
+        rSum = c00[2] + c01[2] + c10[2] + c11[2];
+      } else {
+        rSum = c00[0] + c01[0] + c10[0] + c11[0];
+        gSum = c00[1] + c01[1] + c10[1] + c11[1];
+        bSum = c00[2] + c01[2] + c10[2] + c11[2];
+      }
+
       uint16_t dVals[4];
       int dCount = 0;
-
-      for (int dy = 0; dy < 2; ++dy) {
-        const int rowOff = (sy + dy) * rawWidth + sx;
-        for (int dx = 0; dx < 2; ++dx) {
-          const int pIdx = rowOff + dx;
-          const uint8_t* c = rawRgb + pIdx * 3;
-          if (isBgr) {
-            bSum += c[0]; gSum += c[1]; rSum += c[2];
-          } else {
-            rSum += c[0]; gSum += c[1]; bSum += c[2];
-          }
-          uint16_t d = rawDepthMm[pIdx];
-          if (d >= minMm && d <= maxMm) {
-            dVals[dCount++] = d;
-          }
-        }
+      const uint16_t dRaw[4] = {
+          readU16LE(depRow0 + sx * 2),
+          readU16LE(depRow0 + (sx + 1) * 2),
+          readU16LE(depRow1 + sx * 2),
+          readU16LE(depRow1 + (sx + 1) * 2),
+      };
+      for (int k = 0; k < 4; ++k) {
+        if (dRaw[k] >= minMm && dRaw[k] <= maxMm) dVals[dCount++] = dRaw[k];
       }
 
       const size_t idx = static_cast<size_t>(y) * w + x;
@@ -212,7 +241,6 @@ void buildRgbdFrame(
           }
           dVals[b + 1] = key;
         }
-        // Reject pixels spanning a steep depth discontinuity (> 8 cm across 2x2 block)
         if (dVals[dCount - 1] - dVals[0] <= 80) {
           float z = static_cast<float>(dVals[dCount / 2]) * 0.001f;
           out.depth[idx] = z;
@@ -226,7 +254,7 @@ void buildRgbdFrame(
     }
   }
 
-  // Compute surface normals via central differences with discontinuity rejection
+  // Surface normals via central differences with depth-discontinuity rejection
   for (int y = 1; y < h - 1; ++y) {
     for (int x = 1; x < w - 1; ++x) {
       const size_t idx = static_cast<size_t>(y) * w + x;
@@ -241,7 +269,6 @@ void buildRgbdFrame(
 
       Vec3f dx = out.vertices[idx + 1] - out.vertices[idx - 1];
       Vec3f dy = out.vertices[idx + w] - out.vertices[idx - w];
-      // Optical frame (+X right, +Y down, +Z forward): dy x dx points toward camera (-Z)
       Vec3f nrm = dy.cross(dx);
       float len = nrm.norm();
       if (len > 1e-6f) {
@@ -252,24 +279,21 @@ void buildRgbdFrame(
     }
   }
 
-  // Extract grid-bucketed FAST-9 + rBRIEF keypoints that have valid metric depth
-  constexpr int kMargin = 14;
-  constexpr int kGridX = 8;
-  constexpr int kGridY = 5;
+  // Grid-bucketed FAST-9 + rBRIEF keypoints with valid metric depth
   constexpr int kMaxPerCell = 8;
   constexpr int kFastThresh = 16;
 
-  std::vector<float> scores(n, 0.0f);
+  out.scoreScratch.assign(n, 0.0f);
   for (int y = kMargin; y < h - kMargin; ++y) {
     for (int x = kMargin; x < w - kMargin; ++x) {
       const size_t idx = static_cast<size_t>(y) * w + x;
       if (out.depth[idx] <= 0.0f) continue;
-      scores[idx] = fast9Score(out.gray.data(), w, x, y, kFastThresh);
+      out.scoreScratch[idx] = fast9Score(out.gray.data(), w, x, y, kFastThresh);
     }
   }
 
-  const int cellW = std::max(1, (w - 2 * kMargin) / kGridX);
-  const int cellH = std::max(1, (h - 2 * kMargin) / kGridY);
+  const int cellW = (w - 2 * kMargin) / kGridX;
+  const int cellH = (h - 2 * kMargin) / kGridY;
 
   struct Cand { int x; int y; float s; };
   std::vector<Cand> cellCands;
@@ -284,14 +308,13 @@ void buildRgbdFrame(
       cellCands.clear();
       for (int y = y0; y < y1; ++y) {
         for (int x = x0; x < x1; ++x) {
-          float s = scores[static_cast<size_t>(y) * w + x];
+          float s = out.scoreScratch[static_cast<size_t>(y) * w + x];
           if (s <= 0.0f) continue;
-          // 3x3 non-maximum suppression
           bool isMax = true;
           for (int ny = -1; ny <= 1 && isMax; ++ny) {
             for (int nx = -1; nx <= 1; ++nx) {
               if (nx == 0 && ny == 0) continue;
-              if (scores[static_cast<size_t>(y + ny) * w + (x + nx)] > s) {
+              if (out.scoreScratch[static_cast<size_t>(y + ny) * w + (x + nx)] > s) {
                 isMax = false;
                 break;
               }
@@ -310,15 +333,13 @@ void buildRgbdFrame(
       }
       for (const auto& c : cellCands) {
         Keypoint3D kp;
-        kp.u = static_cast<float>(c.x);
-        kp.v = static_cast<float>(c.y);
-        kp.response = c.s;
         kp.pCam = out.vertices[static_cast<size_t>(c.y) * w + c.x];
         computeRbrief(out.gray.data(), w, h, c.x, c.y, kp.desc);
         out.keypoints.push_back(kp);
       }
     }
   }
+  return true;
 }
 
 bool matchKeypointsRansac(
@@ -332,15 +353,17 @@ bool matchKeypointsRansac(
     float& outRmse) {
   outInliers = 0;
   outRmse = 0.0f;
-  if (refKps.size() < static_cast<size_t>(minInliers) || curKps.size() < static_cast<size_t>(minInliers)) {
+  if (minInliers < 3 || refKps.size() < static_cast<size_t>(minInliers) ||
+      curKps.size() < static_cast<size_t>(minInliers)) {
     return false;
   }
 
-  struct Match { int curIdx; int refIdx; };
-  std::vector<Match> matches;
-  matches.reserve(curKps.size());
+  // Brute-force Hamming matching with Lowe ratio 0.85 (integer arithmetic: 20 * best <= 17 * second)
+  std::vector<Vec3f> matchedCur;
+  std::vector<Vec3f> matchedRef;
+  matchedCur.reserve(curKps.size());
+  matchedRef.reserve(curKps.size());
 
-  // Brute-force Hamming matching (250x250 = 62k popcounts ≈ <0.3 ms on arm64) with Lowe ratio 0.80
   for (size_t i = 0; i < curKps.size(); ++i) {
     int bestD = 256, secondD = 256, bestJ = -1;
     for (size_t j = 0; j < refKps.size(); ++j) {
@@ -353,15 +376,18 @@ bool matchKeypointsRansac(
         secondD = d;
       }
     }
-    if (bestJ >= 0 && bestD <= 64 && bestD * 10 <= secondD * 8.5) {
-      matches.push_back({static_cast<int>(i), bestJ});
+    if (bestJ >= 0 && bestD <= 64 && bestD * 20 <= secondD * 17) {
+      matchedCur.push_back(curKps[i].pCam);
+      matchedRef.push_back(refKps[bestJ].pCam);
     }
   }
 
-  if (static_cast<int>(matches.size()) < minInliers) return false;
+  const size_t M = matchedCur.size();
+  if (static_cast<int>(M) < minInliers) return false;
 
   const float threshSq = inlierThreshM * inlierThreshM;
-  const size_t M = matches.size();
+  const float edgeTol = inlierThreshM * 1.5f;
+  const int earlyExitCount = std::max(minInliers, static_cast<int>(M * 3 / 4));
   uint32_t rng = 0x13579BDFu;
   auto randIdx = [&]() -> size_t {
     rng = rng * 1664525u + 1013904223u;
@@ -378,47 +404,41 @@ bool matchKeypointsRansac(
     size_t i2 = randIdx();
     if (i0 == i1 || i1 == i2 || i0 == i2) continue;
 
-    s3[0] = curKps[matches[i0].curIdx].pCam;
-    s3[1] = curKps[matches[i1].curIdx].pCam;
-    s3[2] = curKps[matches[i2].curIdx].pCam;
-    d3[0] = refKps[matches[i0].refIdx].pCam;
-    d3[1] = refKps[matches[i1].refIdx].pCam;
-    d3[2] = refKps[matches[i2].refIdx].pCam;
+    s3[0] = matchedCur[i0]; s3[1] = matchedCur[i1]; s3[2] = matchedCur[i2];
+    d3[0] = matchedRef[i0]; d3[1] = matchedRef[i1]; d3[2] = matchedRef[i2];
 
-    // Quick triangle side-length rigidity pre-filter before solving Kabsch
-    float ds01 = (s3[1] - s3[0]).norm();
-    float dd01 = (d3[1] - d3[0]).norm();
-    if (ds01 < 0.05f || std::abs(ds01 - dd01) > inlierThreshM * 1.5f) continue;
-    float ds12 = (s3[2] - s3[1]).norm();
-    float dd12 = (d3[2] - d3[1]).norm();
-    if (ds12 < 0.05f || std::abs(ds12 - dd12) > inlierThreshM * 1.5f) continue;
+    // Check all 3 triangle side lengths + non-collinearity before solving Horn/Kabsch
+    float ds01 = (s3[1] - s3[0]).norm(), dd01 = (d3[1] - d3[0]).norm();
+    if (ds01 < 0.05f || dd01 < 0.05f || std::abs(ds01 - dd01) > edgeTol) continue;
+    float ds12 = (s3[2] - s3[1]).norm(), dd12 = (d3[2] - d3[1]).norm();
+    if (ds12 < 0.05f || dd12 < 0.05f || std::abs(ds12 - dd12) > edgeTol) continue;
+    float ds02 = (s3[2] - s3[0]).norm(), dd02 = (d3[2] - d3[0]).norm();
+    if (ds02 < 0.05f || dd02 < 0.05f || std::abs(ds02 - dd02) > edgeTol) continue;
+    if ((s3[1] - s3[0]).cross(s3[2] - s3[0]).normSq() < 1e-4f) continue;
 
     SE3 cand;
     if (!estimateRigid3D(s3, d3, cand)) continue;
 
     int count = 0;
     for (size_t k = 0; k < M; ++k) {
-      Vec3f diff = cand.transform(curKps[matches[k].curIdx].pCam) - refKps[matches[k].refIdx].pCam;
-      if (diff.normSq() <= threshSq) ++count;
+      if ((cand.transform(matchedCur[k]) - matchedRef[k]).normSq() <= threshSq) ++count;
     }
     if (count > bestCount) {
       bestCount = count;
       bestT = cand;
+      if (bestCount >= earlyExitCount) break;
     }
   }
 
   if (bestCount < minInliers) return false;
 
-  // Refit rigid transform on all inliers
   std::vector<Vec3f> inSrc, inDst;
   inSrc.reserve(bestCount);
   inDst.reserve(bestCount);
   for (size_t k = 0; k < M; ++k) {
-    Vec3f ps = curKps[matches[k].curIdx].pCam;
-    Vec3f pd = refKps[matches[k].refIdx].pCam;
-    if ((bestT.transform(ps) - pd).normSq() <= threshSq) {
-      inSrc.push_back(ps);
-      inDst.push_back(pd);
+    if ((bestT.transform(matchedCur[k]) - matchedRef[k]).normSq() <= threshSq) {
+      inSrc.push_back(matchedCur[k]);
+      inDst.push_back(matchedRef[k]);
     }
   }
   if (static_cast<int>(inSrc.size()) < minInliers) return false;
@@ -430,7 +450,7 @@ bool matchKeypointsRansac(
   }
   outInliers = static_cast<int>(inSrc.size());
   outRmse = static_cast<float>(std::sqrt(sqErr / inSrc.size()));
-  return true;
+  return std::isfinite(outRmse);
 }
 
 void refinePoseIcp(
@@ -443,13 +463,19 @@ void refinePoseIcp(
     SE3& outT_ref_cur,
     int& outInliers,
     float& outRmse) {
-  SE3 T = T_init;
+  outT_ref_cur = T_init;
   outInliers = 0;
   outRmse = 0.0f;
+  if (ref.width < 4 || ref.height < 4 || cur.width < 4 || cur.height < 4) return;
 
-  constexpr int kStep = 4;       // Subsample 320x200 at stride 4 -> ~4000 candidate points (very fast)
+  SE3 T = T_init;
+  SE3 bestT = T_init;
+  int bestInliers = 0;
+  float bestRmse = 1e9f;
+
+  constexpr int kStep = 4;
   constexpr int kIters = 6;
-  constexpr float kMaxDist = 0.12f;
+  constexpr float kMaxDistSq = 0.12f * 0.12f;
   constexpr float kMinCosNorm = 0.75f;
   constexpr float kHuber = 0.03f;
 
@@ -458,8 +484,8 @@ void refinePoseIcp(
   const float fx = ref.K.fx, fy = ref.K.fy, cx = ref.K.cx, cy = ref.K.cy;
 
   for (int iter = 0; iter < kIters; ++iter) {
-    std::vector<double> H(36, 0.0);
-    std::vector<double> g(6, 0.0);
+    double H[6][6] = {{0}};
+    double g[6] = {0};
     int inliers = 0;
     double sqSum = 0.0;
 
@@ -471,11 +497,15 @@ void refinePoseIcp(
         if (nCur.normSq() < 0.5f) continue;
 
         Vec3f pW = T.transform(cur.vertices[cIdx]);
-        if (pW.z <= 0.1f) continue;
+        if (!pW.isFinite() || pW.z <= 0.1f) continue;
 
-        int u = static_cast<int>(std::lround(pW.x * fx / pW.z + cx));
-        int v = static_cast<int>(std::lround(pW.y * fy / pW.z + cy));
-        if (u < 1 || u >= rw - 1 || v < 1 || v >= rh - 1) continue;
+        float uf = pW.x * fx / pW.z + cx;
+        float vf = pW.y * fy / pW.z + cy;
+        if (!std::isfinite(uf) || !std::isfinite(vf) || uf < 1.0f || uf >= rw - 1.5f || vf < 1.0f || vf >= rh - 1.5f) {
+          continue;
+        }
+        int u = static_cast<int>(uf + 0.5f);
+        int v = static_cast<int>(vf + 0.5f);
 
         const size_t rIdx = static_cast<size_t>(v) * rw + u;
         if (ref.depth[rIdx] <= 0.0f) continue;
@@ -483,12 +513,9 @@ void refinePoseIcp(
         if (nRef.normSq() < 0.5f) continue;
 
         Vec3f diff = pW - ref.vertices[rIdx];
-        if (diff.normSq() > kMaxDist * kMaxDist) continue;
+        if (diff.normSq() > kMaxDistSq) continue;
         if ((T.R * nCur).dot(nRef) < kMinCosNorm) continue;
 
-        // Point-to-plane residual: r = nRef . (pW - qRef)
-        // Left-perturbation SE(3): pW' = pW + [dt] + [dw] x pW
-        // dr/d[dt, dw] = [ nRef^T , (pW x nRef)^T ]
         float res = nRef.dot(diff);
         float absRes = std::abs(res);
         float w = (absRes <= kHuber) ? 1.0f : (kHuber / absRes);
@@ -498,7 +525,7 @@ void refinePoseIcp(
         for (int a = 0; a < 6; ++a) {
           g[a] -= w * J[a] * res;
           for (int b = a; b < 6; ++b) {
-            H[a * 6 + b] += w * J[a] * J[b];
+            H[a][b] += w * J[a] * J[b];
           }
         }
         ++inliers;
@@ -508,47 +535,54 @@ void refinePoseIcp(
 
     if (inliers < 40) break;
 
-    // Symmetrize H
-    for (int a = 0; a < 6; ++a) {
-      for (int b = 0; b < a; ++b) {
-        H[a * 6 + b] = H[b * 6 + a];
-      }
+    float curRmse = static_cast<float>(std::sqrt(sqSum / inliers));
+    if (curRmse < bestRmse || (inliers > bestInliers && curRmse < bestRmse * 1.05f)) {
+      bestT = T;
+      bestInliers = inliers;
+      bestRmse = curRmse;
     }
 
-    // Regularize softly toward T_prior so textureless / planar corridors don't slide along the plane
+    for (int a = 0; a < 6; ++a) {
+      for (int b = 0; b < a; ++b) H[a][b] = H[b][a];
+    }
+
     SE3 errPrior = T * T_prior.inverse();
     auto xiPrior = errPrior.log();
     for (int a = 0; a < 3; ++a) {
-      H[a * 6 + a] += priorTransWeight;
+      H[a][a] += priorTransWeight;
       g[a] -= priorTransWeight * xiPrior[a];
     }
     for (int a = 3; a < 6; ++a) {
-      H[a * 6 + a] += priorRotWeight;
+      H[a][a] += priorRotWeight;
       g[a] -= priorRotWeight * xiPrior[a];
     }
-    // Small Levenberg-Marquardt damping for numerical stability
-    for (int a = 0; a < 6; ++a) H[a * 6 + a] += 1e-3;
+    for (int a = 0; a < 6; ++a) H[a][a] += 1e-3;
 
-    std::vector<double> dx;
-    if (!solveSPD(H, g, dx, 6)) break;
+    double dx[6] = {0};
+    if (!solveSPD6x6(H, g, dx)) break;
 
     std::array<float, 6> step = {
         static_cast<float>(dx[0]), static_cast<float>(dx[1]), static_cast<float>(dx[2]),
         static_cast<float>(dx[3]), static_cast<float>(dx[4]), static_cast<float>(dx[5]),
     };
-    SE3 dT = SE3::exp(step);
-    T = dT * T;
-    T.R = T.R.orthonormalized();
-
-    outInliers = inliers;
-    outRmse = static_cast<float>(std::sqrt(sqSum / inliers));
+    SE3 nextT = SE3::exp(step) * T;
+    nextT.R = nextT.R.orthonormalized();
+    if (!nextT.isFinite()) break;
+    T = nextT;
 
     float stepNorm = std::sqrt(step[0] * step[0] + step[1] * step[1] + step[2] * step[2]) +
                      std::sqrt(step[3] * step[3] + step[4] * step[4] + step[5] * step[5]);
-    if (stepNorm < 1e-4f) break;
+    if (stepNorm < 1e-4f) {
+      bestT = T;
+      bestInliers = inliers;
+      bestRmse = curRmse;
+      break;
+    }
   }
 
-  outT_ref_cur = T;
+  outT_ref_cur = bestT;
+  outInliers = bestInliers;
+  outRmse = (bestInliers > 0) ? bestRmse : 0.0f;
 }
 
 TrackingResult trackFrameToReference(
@@ -563,29 +597,30 @@ TrackingResult trackFrameToReference(
   float visRmse = 0.0f;
   bool visOk = matchKeypointsRansac(ref.keypoints, cur.keypoints, 0.04f, 80, 10, T_vis, visInliers, visRmse);
 
-  // Sanity-check visual jump against odometry prior (reject implausible jumps > 0.6 m or > 45 deg)
   if (visOk) {
     SE3 diff = T_ref_cur_prior.inverse() * T_vis;
-    float transJump = diff.t.norm();
-    float rotJump = logSO3(diff.R).norm();
-    if (transJump > 0.6f || rotJump > 0.8f) {
-      visOk = false;
-    }
+    if (diff.t.norm() > 0.6f || logSO3(diff.R).norm() > 0.8f) visOk = false;
   }
 
   SE3 T_init = visOk ? T_vis : T_ref_cur_prior;
   res.usedVisual = visOk;
   res.visualInliers = visOk ? visInliers : 0;
 
-  // Point-to-plane ICP refinement (light prior regularization so ICP isn't dragged by slipped wheel odom)
-  float priorTW = visOk ? 4.0f : 12.0f;
-  float priorRW = visOk ? 4.0f : 12.0f;
+  // Stronger prior weight when visual match is unavailable (e.g. shiny floor / blank wall)
+  float priorTW = visOk ? 4.0f : 35.0f;
+  float priorRW = visOk ? 4.0f : 35.0f;
   SE3 T_icp = T_init;
   int icpInliers = 0;
   float icpRmse = 0.0f;
   refinePoseIcp(ref, cur, T_init, T_ref_cur_prior, priorTW, priorRW, T_icp, icpInliers, icpRmse);
 
-  if (icpInliers >= 50 && icpRmse < 0.06f) {
+  bool icpOk = (icpInliers >= 50 && icpRmse < 0.06f && T_icp.isFinite());
+  if (icpOk) {
+    SE3 diff = T_ref_cur_prior.inverse() * T_icp;
+    if (diff.t.norm() > 0.6f || logSO3(diff.R).norm() > 0.8f) icpOk = false;
+  }
+
+  if (icpOk) {
     res.T_ref_cur = T_icp;
     res.usedIcp = true;
     res.icpInliers = icpInliers;

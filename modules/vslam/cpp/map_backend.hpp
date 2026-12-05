@@ -34,18 +34,15 @@ struct Voxel {
 struct PoseGraphEdge {
   int fromIdx = 0;
   int toIdx = 0;
-  SE3 T_from_to = SE3::identity();  // measured relative pose of `to` in `from`'s frame
+  SE3 T_from_to = SE3::identity();
   float infoTrans = 100.0f;
   float infoRot = 100.0f;
   bool isLoop = false;
 };
 
 struct Keyframe {
-  int id = 0;
   double stampSec = 0.0;
   SE3 T_world_base = SE3::identity();
-  SE3 T_world_cam = SE3::identity();
-  int submapIdx = 0;
   std::vector<Keypoint3D> keypoints;
 };
 
@@ -56,13 +53,12 @@ struct Submap {
 };
 
 struct RenderSnapshot {
-  uint64_t version = 0;
+  uint64_t version = 1;
   std::vector<float> positions;   // x, y, z * numPoints (world frame, Z up)
   std::vector<uint8_t> colors;    // r, g, b, a * numPoints
   std::vector<float> trajectory;  // x, y, z * numKeyframes
   std::vector<float> loopLines;   // x0,y0,z0, x1,y1,z1 * numLoops
   SE3 robotPose = SE3::identity();
-  SE3 cameraPose = SE3::identity();
   int numVoxels = 0;
   int numKeyframes = 0;
   int numLoops = 0;
@@ -75,34 +71,23 @@ class MapBackend {
   void reset();
   void setCameraExtrinsic(const SE3& T_base_cam);
 
-  // Check if a new keyframe should be inserted given the current robot pose in world frame.
   bool shouldInsertKeyframe(const SE3& T_world_base) const;
 
-  // Insert a new keyframe, run loop closure detection + pose-graph optimization if triggered.
-  // Returns true if a new loop closure was detected and optimized.
+  // Insert a new keyframe, run loop closure detection (with cooldown) + pose-graph optimization if triggered.
   bool addKeyframe(
       double stampSec,
       const SE3& T_world_base,
       const SE3& T_prev_cur_base,
       const std::vector<Keypoint3D>& keypoints);
 
-  // Fuse an RGB-D frame into the active submap using its world camera pose.
   void fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam);
 
-  // Run 6-DOF SE(3) pose-graph optimization over all keyframes & edges, then update all submap transforms.
-  // Exposed publicly for deterministic unit testing as well as internal loop closure.
   void optimizePoseGraph(int iterations = 12);
-
-  // Manually add a loop closure edge (useful for unit tests and external verification).
   void addLoopEdge(int fromKf, int toKf, const SE3& T_from_to_base);
-
-  // Update live robot pose without inserting a keyframe.
   void setCurrentPose(const SE3& T_world_base);
 
-  // Pack current 3D map, trajectory, loops, and live robot pose for GLES rendering.
   void extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight = 2) const;
 
-  // Save/load binary map file on tablet storage, and export binary little-endian .PLY point cloud.
   bool saveMapBinary(const std::string& path) const;
   bool loadMapBinary(const std::string& path);
   bool exportPly(const std::string& path, uint16_t minWeight = 2) const;
@@ -128,7 +113,8 @@ class MapBackend {
   std::vector<PoseGraphEdge> edges_;
   std::vector<Submap> submaps_;
   int loopCount_ = 0;
-  uint64_t version_ = 0;
+  int lastLoopKfIdx_ = -1000;
+  uint64_t version_ = 1;  // strictly monotonic, never resets to 0
 };
 
 }  // namespace vslam

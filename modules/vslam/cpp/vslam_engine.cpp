@@ -8,35 +8,86 @@ namespace {
 
 constexpr size_t kMaxImageQueue = 4;
 constexpr size_t kMaxSensorBuffer = 120;
-constexpr double kMaxPairDeltaSec = 0.065;  // 65 ms max pairing skew
+constexpr double kMaxPairDeltaSec = 0.065;
+
+template <typename T>
+const T* findNearestSample(const std::deque<T>& buf, double stampSec, double maxDiffSec) {
+  if (buf.empty()) return nullptr;
+  size_t best = 0;
+  double bestDiff = std::abs(buf[0].stampSec - stampSec);
+  for (size_t i = 1; i < buf.size(); ++i) {
+    double d = std::abs(buf[i].stampSec - stampSec);
+    if (d < bestDiff) {
+      bestDiff = d;
+      best = i;
+    }
+  }
+  return (bestDiff <= maxDiffSec) ? &buf[best] : nullptr;
+}
 
 }  // namespace
 
 VslamEngine::VslamEngine() : backend_(0.025f, 400000) {}
 
+void VslamEngine::publishStatsLocked() {
+  VslamStats s;
+  s.status = status_;
+  s.fps = smoothedFps_;
+  s.voxelCount = static_cast<int>(backend_.totalVoxels());
+  s.keyframeCount = static_cast<int>(backend_.keyframes().size());
+  s.loopCount = backend_.loopCount();
+  s.visualInliers = lastVisualInliers_;
+  s.icpInliers = lastIcpInliers_;
+  s.x = T_world_base_.t.x;
+  s.y = T_world_base_.t.y;
+  s.z = T_world_base_.t.z;
+  float r = 0, p = 0, y = 0;
+  rpyFromRotation(T_world_base_.R, r, p, y);
+  s.yaw = y;
+
+  std::lock_guard<std::mutex> slock(statsMutex_);
+  cachedStats_ = s;
+}
+
 void VslamEngine::configure(const VslamConfig& cfg) {
+  {
+    std::lock_guard<std::mutex> tlock(topicsMutex_);
+    topics_ = cfg.topics;
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   cfg_ = cfg;
-  fullK_ = cfg.defaultIntrinsics;
-  T_base_cam_ = SE3::opticalToBaseLink(cfg.camX, cfg.camY, cfg.camZ, cfg.camRoll, cfg.camPitch, cfg.camYaw);
-  backend_ = MapBackend(cfg.voxelSizeM, static_cast<size_t>(std::max(10000, cfg.maxVoxels)));
+  if (!std::isfinite(cfg_.minDepthM) || cfg_.minDepthM < 0.05f) cfg_.minDepthM = 0.15f;
+  if (!std::isfinite(cfg_.maxDepthM) || cfg_.maxDepthM <= cfg_.minDepthM) cfg_.maxDepthM = 4.0f;
+  if (cfg.defaultIntrinsics.fx > 1.0f && cfg.defaultIntrinsics.fy > 1.0f) {
+    fullK_ = cfg.defaultIntrinsics;
+  }
+  if (std::isfinite(cfg.camX) && std::isfinite(cfg.camY) && std::isfinite(cfg.camZ) &&
+      std::isfinite(cfg.camRoll) && std::isfinite(cfg.camPitch) && std::isfinite(cfg.camYaw)) {
+    T_base_cam_ = SE3::opticalToBaseLink(cfg.camX, cfg.camY, cfg.camZ, cfg.camRoll, cfg.camPitch, cfg.camYaw);
+  }
   backend_.setCameraExtrinsic(T_base_cam_);
+
+  // Reset transient stream queues/tracking scratch without destroying an already-loaded map
   rgbQueue_.clear();
   depthQueue_.clear();
   odomBuffer_.clear();
   imuBuffer_.clear();
-  hasInitialized_ = false;
+  hasRefFrame_ = false;
   hasPrevOdom_ = false;
-  T_world_base_ = SE3::identity();
-  lastKfPoseBase_ = SE3::identity();
   lastFrameDeltaBase_ = SE3::identity();
-  status_ = running_ ? TrackingStatus::Tracking : TrackingStatus::Idle;
+  lastFrameStamp_ = 0.0;
+  smoothedFps_ = 0.0f;
+  lastVisualInliers_ = 0;
+  lastIcpInliers_ = 0;
+  status_ = running_ ? TrackingStatus::Idle : TrackingStatus::Paused;
+  publishStatsLocked();
 }
 
 void VslamEngine::start() {
   std::lock_guard<std::mutex> lock(mutex_);
   running_ = true;
-  status_ = hasInitialized_ ? TrackingStatus::Tracking : TrackingStatus::Idle;
+  status_ = hasRefFrame_ ? TrackingStatus::Tracking : TrackingStatus::Idle;
+  publishStatsLocked();
 }
 
 void VslamEngine::pause() {
@@ -46,6 +97,7 @@ void VslamEngine::pause() {
   depthQueue_.clear();
   smoothedFps_ = 0.0f;
   status_ = TrackingStatus::Paused;
+  publishStatsLocked();
 }
 
 void VslamEngine::reset() {
@@ -53,7 +105,10 @@ void VslamEngine::reset() {
   backend_.reset();
   rgbQueue_.clear();
   depthQueue_.clear();
-  hasInitialized_ = false;
+  odomBuffer_.clear();
+  imuBuffer_.clear();
+  refFrame_ = RgbdFrame{};
+  hasRefFrame_ = false;
   hasPrevOdom_ = false;
   T_world_base_ = SE3::identity();
   lastKfPoseBase_ = SE3::identity();
@@ -62,17 +117,17 @@ void VslamEngine::reset() {
   smoothedFps_ = 0.0f;
   lastVisualInliers_ = 0;
   lastIcpInliers_ = 0;
-  loopJustClosed_ = false;
   status_ = running_ ? TrackingStatus::Idle : TrackingStatus::Paused;
+  publishStatsLocked();
 }
 
 void VslamEngine::ingestCbor(const uint8_t* data, size_t len) {
-  ParsedMessage msg;
   TopicNames topicsCopy;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
-    topicsCopy = cfg_.topics;
+    std::lock_guard<std::mutex> tlock(topicsMutex_);
+    topicsCopy = topics_;
   }
+  ParsedMessage msg;
   if (!parseRosbridgeCbor(data, len, topicsCopy, msg)) return;
 
   switch (msg.kind) {
@@ -97,12 +152,12 @@ void VslamEngine::ingestCbor(const uint8_t* data, size_t len) {
 }
 
 void VslamEngine::ingestJson(const std::string& json) {
-  ParsedMessage msg;
   TopicNames topicsCopy;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
-    topicsCopy = cfg_.topics;
+    std::lock_guard<std::mutex> tlock(topicsMutex_);
+    topicsCopy = topics_;
   }
+  ParsedMessage msg;
   if (!parseRosbridgeJson(json, topicsCopy, msg)) return;
 
   switch (msg.kind) {
@@ -121,19 +176,24 @@ void VslamEngine::ingestJson(const std::string& json) {
 }
 
 void VslamEngine::ingestOdom(const RosOdometry& odom) {
+  if (!odom.pose.isFinite()) return;
   std::lock_guard<std::mutex> lock(mutex_);
   odomBuffer_.push_back(odom);
   while (odomBuffer_.size() > kMaxSensorBuffer) odomBuffer_.pop_front();
 }
 
 void VslamEngine::ingestImu(const RosImu& imu) {
+  if (!imu.orientation.isFinite()) return;
   std::lock_guard<std::mutex> lock(mutex_);
   imuBuffer_.push_back(imu);
   while (imuBuffer_.size() > kMaxSensorBuffer) imuBuffer_.pop_front();
 }
 
 void VslamEngine::ingestCameraInfo(const RosCameraInfo& info) {
-  if (info.fx <= 0.0f || info.fy <= 0.0f || info.width == 0 || info.height == 0) return;
+  if (!std::isfinite(info.fx) || !std::isfinite(info.fy) || info.fx <= 1.0f || info.fy <= 1.0f ||
+      info.width == 0 || info.height == 0) {
+    return;
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   fullK_ = {static_cast<int>(info.width), static_cast<int>(info.height), info.fx, info.fy, info.cx, info.cy};
 }
@@ -157,17 +217,17 @@ void VslamEngine::ingestDepthImage(RosImage&& img) {
 void VslamEngine::tryProcessPairedFramesLocked() {
   if (rgbQueue_.empty() || depthQueue_.empty()) return;
 
-  // Match the newest depth frame with the closest-timestamp RGB frame (preferring 0.0 ms hardware sync).
+  // Prefer the newest pair with minimal timestamp skew (strict `<` keeps newest on ties).
   int bestR = -1, bestD = -1;
   double bestSkew = kMaxPairDeltaSec;
   for (int d = static_cast<int>(depthQueue_.size()) - 1; d >= 0; --d) {
     for (int r = static_cast<int>(rgbQueue_.size()) - 1; r >= 0; --r) {
       double skew = std::abs(depthQueue_[d].stampSec - rgbQueue_[r].stampSec);
-      if (skew <= bestSkew) {
+      if (skew <= kMaxPairDeltaSec && (bestR < 0 || skew < bestSkew)) {
         bestSkew = skew;
         bestR = r;
         bestD = d;
-        if (skew < 0.002) break;  // exact hardware sync match
+        if (skew < 0.002) break;
       }
     }
     if (bestR >= 0 && bestSkew < 0.002) break;
@@ -177,7 +237,6 @@ void VslamEngine::tryProcessPairedFramesLocked() {
 
   RosImage rgb = std::move(rgbQueue_[bestR]);
   RosImage depth = std::move(depthQueue_[bestD]);
-  // Drop all older frames so latency stays minimal (real-time latest frame wins)
   rgbQueue_.erase(rgbQueue_.begin(), rgbQueue_.begin() + bestR + 1);
   depthQueue_.erase(depthQueue_.begin(), depthQueue_.begin() + bestD + 1);
 
@@ -185,60 +244,51 @@ void VslamEngine::tryProcessPairedFramesLocked() {
 }
 
 bool VslamEngine::lookupOdomPoseLocked(double stampSec, SE3& out) const {
-  if (odomBuffer_.empty()) return false;
-  // Find closest odom sample (for ~20 Hz odom, nearest is within <= 25 ms; interpolate if bracketed)
-  size_t best = 0;
-  double bestDiff = std::abs(odomBuffer_[0].stampSec - stampSec);
-  for (size_t i = 1; i < odomBuffer_.size(); ++i) {
-    double d = std::abs(odomBuffer_[i].stampSec - stampSec);
-    if (d < bestDiff) {
-      bestDiff = d;
-      best = i;
-    }
-  }
-  if (bestDiff > 0.5) return false;
-  out = odomBuffer_[best].pose;
+  const auto* sample = findNearestSample(odomBuffer_, stampSec, 0.5);
+  if (!sample) return false;
+  out = sample->pose;
   return true;
 }
 
 bool VslamEngine::lookupImuAttitudeLocked(double stampSec, float& roll, float& pitch) const {
-  if (imuBuffer_.empty()) return false;
-  size_t best = 0;
-  double bestDiff = std::abs(imuBuffer_[0].stampSec - stampSec);
-  for (size_t i = 1; i < imuBuffer_.size(); ++i) {
-    double d = std::abs(imuBuffer_[i].stampSec - stampSec);
-    if (d < bestDiff) {
-      bestDiff = d;
-      best = i;
-    }
-  }
-  if (bestDiff > 0.5) return false;
+  const auto* sample = findNearestSample(imuBuffer_, stampSec, 0.5);
+  if (!sample) return false;
+  // Ignore all-zero ROS convention meaning "orientation not provided"
+  if (sample->orientation.normSq() < 1e-4f) return false;
   float yaw = 0.0f;
-  rpyFromRotation(imuBuffer_[best].orientation.toMat3(), roll, pitch, yaw);
-  return true;
+  rpyFromRotation(sample->orientation.toMat3(), roll, pitch, yaw);
+  return std::isfinite(roll) && std::isfinite(pitch);
 }
 
 void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) {
   if (rgb.width != depth.width || rgb.height != depth.height) return;
-  const size_t expectedRgb = static_cast<size_t>(rgb.width) * rgb.height * 3;
-  const size_t expectedDepth = static_cast<size_t>(depth.width) * depth.height * 2;
-  if (rgb.data.size() < expectedRgb || depth.data.size() < expectedDepth) return;
+  if (rgb.encoding != "bgr8" && rgb.encoding != "rgb8") return;
+  if (depth.encoding != "mono16" && depth.encoding != "16UC1") return;
+
+  const uint32_t rgbStep = (rgb.step >= rgb.width * 3u) ? rgb.step : (rgb.width * 3u);
+  const uint32_t depthStep = (depth.step >= depth.width * 2u) ? depth.step : (depth.width * 2u);
+  if (rgb.data.size() < static_cast<size_t>(rgbStep) * rgb.height ||
+      depth.data.size() < static_cast<size_t>(depthStep) * depth.height) {
+    return;
+  }
 
   bool isBgr = (rgb.encoding == "bgr8");
-  RgbdFrame cur;
-  buildRgbdFrame(
-      depth.stampSec,
-      rgb.data.data(),
-      static_cast<int>(rgb.width),
-      static_cast<int>(rgb.height),
-      isBgr,
-      reinterpret_cast<const uint16_t*>(depth.data.data()),
-      fullK_,
-      cfg_.minDepthM,
-      cfg_.maxDepthM,
-      cur);
+  if (!buildRgbdFrame(
+          depth.stampSec,
+          rgb.data.data(),
+          rgbStep,
+          static_cast<int>(rgb.width),
+          static_cast<int>(rgb.height),
+          isBgr,
+          depth.data.data(),
+          depthStep,
+          fullK_,
+          cfg_.minDepthM,
+          cfg_.maxDepthM,
+          curFrameScratch_)) {
+    return;
+  }
 
-  // Update FPS estimate
   if (lastFrameStamp_ > 0.0 && depth.stampSec > lastFrameStamp_) {
     double dt = depth.stampSec - lastFrameStamp_;
     if (dt > 0.005 && dt < 2.0) {
@@ -247,32 +297,36 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
     }
   }
   lastFrameStamp_ = depth.stampSec;
-  loopJustClosed_ = false;
 
   SE3 odomNow = SE3::identity();
   bool hasOdomNow = lookupOdomPoseLocked(depth.stampSec, odomNow);
 
-  if (!hasInitialized_) {
-    T_world_base_ = SE3::identity();
-    // Level initial roll/pitch using IMU gravity if available
-    float imuRoll = 0.0f, imuPitch = 0.0f;
-    if (lookupImuAttitudeLocked(depth.stampSec, imuRoll, imuPitch)) {
-      T_world_base_.R = rotationFromRPY(imuRoll, imuPitch, 0.0f);
+  if (!hasRefFrame_) {
+    if (backend_.keyframes().empty()) {
+      T_world_base_ = SE3::identity();
+      float imuRoll = 0.0f, imuPitch = 0.0f;
+      if (lookupImuAttitudeLocked(depth.stampSec, imuRoll, imuPitch)) {
+        T_world_base_.R = rotationFromRPY(imuRoll, imuPitch, 0.0f);
+      }
+      lastKfPoseBase_ = T_world_base_;
+      backend_.addKeyframe(depth.stampSec, T_world_base_, SE3::identity(), curFrameScratch_.keypoints);
+      backend_.fuseFrame(curFrameScratch_, T_world_base_ * T_base_cam_);
+    } else {
+      // Resuming after loadMap(): anchor new reference frame at the loaded map's current pose
+      T_world_base_ = backend_.currentRobotPose();
+      lastKfPoseBase_ = T_world_base_;
     }
-    lastKfPoseBase_ = T_world_base_;
     if (hasOdomNow) {
       prevOdomPose_ = odomNow;
       hasPrevOdom_ = true;
     }
-    backend_.addKeyframe(depth.stampSec, T_world_base_, SE3::identity(), cur.keypoints);
-    backend_.fuseFrame(cur, T_world_base_ * T_base_cam_);
-    refFrame_ = std::move(cur);
-    hasInitialized_ = true;
+    std::swap(refFrame_, curFrameScratch_);
+    hasRefFrame_ = true;
     status_ = TrackingStatus::Tracking;
+    publishStatsLocked();
     return;
   }
 
-  // Compute prior delta from previous frame in base_footprint frame
   SE3 deltaBasePrior = lastFrameDeltaBase_;
   if (hasOdomNow && hasPrevOdom_) {
     deltaBasePrior = prevOdomPose_.inverse() * odomNow;
@@ -282,75 +336,59 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
     hasPrevOdom_ = true;
   }
 
-  // Convert prior from base_footprint delta to reference-frame -> current-frame camera optical delta
   SE3 T_ref_cur_base_prior = (lastKfPoseBase_.inverse() * T_world_base_) * deltaBasePrior;
   SE3 T_ref_cur_cam_prior = T_base_cam_.inverse() * T_ref_cur_base_prior * T_base_cam_;
 
-  TrackingResult tr = trackFrameToReference(refFrame_, cur, T_ref_cur_cam_prior);
+  TrackingResult tr = trackFrameToReference(refFrame_, curFrameScratch_, T_ref_cur_cam_prior);
   lastVisualInliers_ = tr.visualInliers;
   lastIcpInliers_ = tr.icpInliers;
 
   SE3 T_ref_cur_base = T_base_cam_ * tr.T_ref_cur * T_base_cam_.inverse();
   SE3 newWorldBase = lastKfPoseBase_ * T_ref_cur_base;
 
-  // Softly constrain roll & pitch toward IMU gravity (prevents vertical map tilt on ground robots)
   float imuRoll = 0.0f, imuPitch = 0.0f;
   if (lookupImuAttitudeLocked(depth.stampSec, imuRoll, imuPitch)) {
     float r = 0, p = 0, y = 0;
     rpyFromRotation(newWorldBase.R, r, p, y);
-    newWorldBase.R = rotationFromRPY(0.8f * r + 0.2f * imuRoll, 0.8f * p + 0.2f * imuPitch, y);
+    float blendedR = r + 0.2f * wrapAngleDiff(imuRoll, r);
+    float blendedP = p + 0.2f * wrapAngleDiff(imuPitch, p);
+    newWorldBase.R = rotationFromRPY(blendedR, blendedP, y);
   }
-  // Keep rover grounded softly if Z drifts from optical noise alone
   newWorldBase.t.z *= 0.92f;
 
   lastFrameDeltaBase_ = T_world_base_.inverse() * newWorldBase;
   T_world_base_ = newWorldBase;
-  status_ = (tr.usedVisual || tr.usedIcp) ? TrackingStatus::Tracking : TrackingStatus::OdomFallback;
+  const bool trackedWell = (tr.usedVisual || tr.usedIcp);
+  status_ = trackedWell ? TrackingStatus::Tracking : TrackingStatus::OdomFallback;
 
   if (backend_.shouldInsertKeyframe(T_world_base_)) {
     SE3 T_prevKf_cur = lastKfPoseBase_.inverse() * T_world_base_;
-    bool closed = backend_.addKeyframe(depth.stampSec, T_world_base_, T_prevKf_cur, cur.keypoints);
+    bool closed = backend_.addKeyframe(depth.stampSec, T_world_base_, T_prevKf_cur, curFrameScratch_.keypoints);
     if (closed) {
       T_world_base_ = backend_.currentRobotPose();
-      loopJustClosed_ = true;
     }
     lastKfPoseBase_ = T_world_base_;
-    backend_.fuseFrame(cur, T_world_base_ * T_base_cam_);
-    refFrame_ = std::move(cur);
+    if (trackedWell) {
+      backend_.fuseFrame(curFrameScratch_, T_world_base_ * T_base_cam_);
+    }
+    std::swap(refFrame_, curFrameScratch_);
   } else {
     backend_.setCurrentPose(T_world_base_);
-    // Fuse intermediate frames too so voxel weights build >= 2 rapidly for crisp rendering
-    backend_.fuseFrame(cur, T_world_base_ * T_base_cam_);
+    if (trackedWell) {
+      backend_.fuseFrame(curFrameScratch_, T_world_base_ * T_base_cam_);
+    }
   }
+  publishStatsLocked();
 }
 
 VslamStats VslamEngine::getStats() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  VslamStats s;
-  s.status = status_;
-  s.fps = smoothedFps_;
-  s.voxelCount = static_cast<int>(backend_.totalVoxels());
-  s.keyframeCount = static_cast<int>(backend_.keyframes().size());
-  s.loopCount = backend_.loopCount();
-  s.visualInliers = lastVisualInliers_;
-  s.icpInliers = lastIcpInliers_;
-  s.x = T_world_base_.t.x;
-  s.y = T_world_base_.t.y;
-  s.z = T_world_base_.t.z;
-  float r = 0, p = 0, y = 0;
-  rpyFromRotation(T_world_base_.R, r, p, y);
-  s.yaw = y;
-  s.loopJustClosed = loopJustClosed_;
-  return s;
+  std::lock_guard<std::mutex> slock(statsMutex_);
+  return cachedStats_;
 }
 
 bool VslamEngine::getRenderSnapshotIfChanged(uint64_t lastVersion, RenderSnapshot& out) const {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (backend_.mapVersion() == lastVersion) {
-    // Still update live robot pose if needed via full extraction only when map changed;
-    // callers can also read pose from stats, or trigger extract on pose movement.
-    return false;
-  }
+  if (backend_.mapVersion() == lastVersion) return false;
   backend_.extractRenderSnapshot(out, 2);
   return true;
 }
@@ -368,9 +406,23 @@ bool VslamEngine::saveMap(const std::string& path) const {
 bool VslamEngine::loadMap(const std::string& path) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!backend_.loadMapBinary(path)) return false;
+  rgbQueue_.clear();
+  depthQueue_.clear();
+  odomBuffer_.clear();
+  imuBuffer_.clear();
+  refFrame_ = RgbdFrame{};
+  hasRefFrame_ = false;
+  hasPrevOdom_ = false;
   T_world_base_ = backend_.currentRobotPose();
   lastKfPoseBase_ = T_world_base_;
-  hasInitialized_ = !backend_.keyframes().empty();
+  lastFrameDeltaBase_ = SE3::identity();
+  lastFrameStamp_ = 0.0;
+  smoothedFps_ = 0.0f;
+  lastVisualInliers_ = 0;
+  lastIcpInliers_ = 0;
+  running_ = false;
+  status_ = TrackingStatus::Paused;
+  publishStatsLocked();
   return true;
 }
 

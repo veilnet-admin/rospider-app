@@ -10,19 +10,50 @@ namespace vslam {
 namespace {
 
 constexpr uint32_t kMapMagic = 0x4D565352u;  // "RSVM"
-constexpr uint32_t kMapVersion = 1;
+constexpr uint32_t kMapVersion = 2;
 constexpr int kKeyframesPerSubmap = 6;
 constexpr int kMinLoopGap = 10;
+constexpr int kLoopCooldownKf = 8;
 constexpr float kMaxLoopSearchDistM = 2.5f;
 
 inline int32_t quantize(float v, float invSize) {
-  return static_cast<int32_t>(std::floor(v * invSize));
+  float scaled = std::clamp(v * invSize, -1e6f, 1e6f);
+  return static_cast<int32_t>(std::floor(scaled));
+}
+
+template <typename T>
+bool writePod(std::ofstream& f, const T& v) {
+  f.write(reinterpret_cast<const char*>(&v), sizeof(T));
+  return static_cast<bool>(f);
+}
+
+template <typename T>
+bool readPod(std::ifstream& f, T& v) {
+  f.read(reinterpret_cast<char*>(&v), sizeof(T));
+  return static_cast<bool>(f);
+}
+
+bool writeSE3(std::ofstream& f, const SE3& T) {
+  f.write(reinterpret_cast<const char*>(T.R.m), sizeof(T.R.m));
+  return writePod(f, T.t.x) && writePod(f, T.t.y) && writePod(f, T.t.z);
+}
+
+bool readSE3(std::ifstream& f, SE3& T) {
+  f.read(reinterpret_cast<char*>(T.R.m), sizeof(T.R.m));
+  if (!f || !readPod(f, T.t.x) || !readPod(f, T.t.y) || !readPod(f, T.t.z)) return false;
+  if (!T.isFinite()) return false;
+  T.R = T.R.orthonormalized();
+  return true;
 }
 
 }  // namespace
 
-MapBackend::MapBackend(float voxelSizeM, size_t maxVoxels)
-    : voxelSizeM_(voxelSizeM), invVoxelSize_(1.0f / voxelSizeM), maxVoxels_(maxVoxels) {}
+MapBackend::MapBackend(float voxelSizeM, size_t maxVoxels) {
+  float safeSize = (std::isfinite(voxelSizeM) && voxelSizeM >= 0.005f && voxelSizeM <= 1.0f) ? voxelSizeM : 0.025f;
+  voxelSizeM_ = safeSize;
+  invVoxelSize_ = 1.0f / safeSize;
+  maxVoxels_ = std::max<size_t>(1000, maxVoxels);
+}
 
 void MapBackend::reset() {
   keyframes_.clear();
@@ -30,15 +61,16 @@ void MapBackend::reset() {
   submaps_.clear();
   currentBasePose_ = SE3::identity();
   loopCount_ = 0;
+  lastLoopKfIdx_ = -1000;
   ++version_;
 }
 
 void MapBackend::setCameraExtrinsic(const SE3& T_base_cam) {
-  T_base_cam_ = T_base_cam;
+  if (T_base_cam.isFinite()) T_base_cam_ = T_base_cam;
 }
 
 void MapBackend::setCurrentPose(const SE3& T_world_base) {
-  currentBasePose_ = T_world_base;
+  if (T_world_base.isFinite()) currentBasePose_ = T_world_base;
 }
 
 bool MapBackend::shouldInsertKeyframe(const SE3& T_world_base) const {
@@ -57,10 +89,8 @@ bool MapBackend::addKeyframe(
     const std::vector<Keypoint3D>& keypoints) {
   const int newIdx = static_cast<int>(keyframes_.size());
   Keyframe kf;
-  kf.id = newIdx;
   kf.stampSec = stampSec;
   kf.T_world_base = T_world_base;
-  kf.T_world_cam = T_world_base * T_base_cam_;
   kf.keypoints = keypoints;
 
   if (submaps_.empty() || (newIdx % kKeyframesPerSubmap) == 0) {
@@ -69,7 +99,6 @@ bool MapBackend::addKeyframe(
     sm.T_world_submap = T_world_base;
     submaps_.push_back(std::move(sm));
   }
-  kf.submapIdx = static_cast<int>(submaps_.size()) - 1;
 
   if (newIdx > 0) {
     PoseGraphEdge e;
@@ -97,7 +126,7 @@ bool MapBackend::addKeyframe(
 
 void MapBackend::addLoopEdge(int fromKf, int toKf, const SE3& T_from_to_base) {
   if (fromKf < 0 || toKf < 0 || fromKf >= static_cast<int>(keyframes_.size()) ||
-      toKf >= static_cast<int>(keyframes_.size()) || fromKf == toKf) {
+      toKf >= static_cast<int>(keyframes_.size()) || fromKf == toKf || !T_from_to_base.isFinite()) {
     return;
   }
   PoseGraphEdge e;
@@ -109,16 +138,17 @@ void MapBackend::addLoopEdge(int fromKf, int toKf, const SE3& T_from_to_base) {
   e.isLoop = true;
   edges_.push_back(e);
   ++loopCount_;
+  lastLoopKfIdx_ = std::max(fromKf, toKf);
   ++version_;
 }
 
 bool MapBackend::tryDetectLoopClosure(int curKfIdx) {
-  if (curKfIdx < kMinLoopGap) return false;
+  if (curKfIdx < kMinLoopGap || (curKfIdx - lastLoopKfIdx_) < kLoopCooldownKf) return false;
   const Keyframe& cur = keyframes_[curKfIdx];
   if (cur.keypoints.size() < 20) return false;
 
   int bestCandidate = -1;
-  SE3 bestT_cand_cur_cam = SE3::identity();
+  SE3 bestT_cand_cur_base = SE3::identity();
   int bestInliers = 0;
 
   for (int j = 0; j <= curKfIdx - kMinLoopGap; ++j) {
@@ -132,22 +162,19 @@ bool MapBackend::tryDetectLoopClosure(int curKfIdx) {
     float rmse = 0.0f;
     if (matchKeypointsRansac(cand.keypoints, cur.keypoints, 0.045f, 100, 15, T_cand_cur_cam, inliers, rmse)) {
       if (rmse < 0.045f && inliers > bestInliers) {
-        // Convert camera relative pose to base_footprint relative pose
         SE3 T_cand_cur_base = T_base_cam_ * T_cand_cur_cam * T_base_cam_.inverse();
-        // Plausibility check against odometry distance
         SE3 expected = cand.T_world_base.inverse() * cur.T_world_base;
-        float posDiff = (T_cand_cur_base.t - expected.t).norm();
-        if (posDiff < 1.8f) {
+        if ((T_cand_cur_base.t - expected.t).norm() < 1.8f) {
           bestInliers = inliers;
           bestCandidate = j;
-          bestT_cand_cur_cam = T_cand_cur_base;
+          bestT_cand_cur_base = T_cand_cur_base;
         }
       }
     }
   }
 
   if (bestCandidate < 0) return false;
-  addLoopEdge(bestCandidate, curKfIdx, bestT_cand_cur_cam);
+  addLoopEdge(bestCandidate, curKfIdx, bestT_cand_cur_base);
   return true;
 }
 
@@ -155,27 +182,27 @@ void MapBackend::optimizePoseGraph(int iterations) {
   const int n = static_cast<int>(keyframes_.size());
   if (n < 2 || edges_.empty()) return;
 
-  // Iterative 6-DOF SE(3) pose graph relaxation (Gauss-Newton on anchored poses 1..n-1).
-  // For n <= 80 we solve the exact dense Cholesky system; for larger graphs we use damped
-  // block-coordinate Gauss-Seidel (6x6 per node), keeping latency < 15 ms at any map size.
+  // For n <= 80 solve exact dense Gauss-Newton via Cholesky; for larger graphs run damped
+  // neighbor-weighted coordinate relaxation with hoisted adjacency lists.
   const bool useDirect = (n <= 80);
 
-  for (int iter = 0; iter < iterations; ++iter) {
-    if (useDirect) {
-      const int dim = (n - 1) * 6;
-      std::vector<double> H(static_cast<size_t>(dim) * dim, 0.0);
-      std::vector<double> b(dim, 0.0);
+  if (useDirect) {
+    const int dim = (n - 1) * 6;
+    std::vector<double> H(static_cast<size_t>(dim) * dim, 0.0);
+    std::vector<double> b(dim, 0.0);
+    std::vector<double> dx;
+
+    for (int iter = 0; iter < iterations; ++iter) {
+      std::fill(H.begin(), H.end(), 0.0);
+      std::fill(b.begin(), b.end(), 0.0);
 
       for (const auto& e : edges_) {
+        if (e.fromIdx < 0 || e.fromIdx >= n || e.toIdx < 0 || e.toIdx >= n) continue;
         const SE3& Ti = keyframes_[e.fromIdx].T_world_base;
         const SE3& Tj = keyframes_[e.toIdx].T_world_base;
-        // Error in frame of Tj: E = (Ti * T_ij)^-1 * Tj
-        SE3 Tpred = Ti * e.T_from_to;
-        SE3 E = Tpred.inverse() * Tj;
+        SE3 E = (Ti * e.T_from_to).inverse() * Tj;
         auto err = E.log();
 
-        // Approximate Jacobians in local tangent frames:
-        // dE/dx_j = +I_6, dE/dx_i = -Ad(T_ij^-1) (using block rotation T_ij.R^T)
         Mat3f Rt = e.T_from_to.R.transpose();
         double Ji[6][6] = {{0}};
         for (int r = 0; r < 3; ++r) {
@@ -184,7 +211,7 @@ void MapBackend::optimizePoseGraph(int iterations) {
             Ji[r + 3][c + 3] = -Rt(r, c);
           }
         }
-        // Translation coupling from rotating Ti around origin of Ti: -Rt * [t_ij]_x
+        // Translation coupling from rotating Ti: +Rt * [t_ij]_x
         Vec3f tij = e.T_from_to.t;
         double skew[3][3] = {
             {0, -tij.z, tij.y},
@@ -224,7 +251,6 @@ void MapBackend::optimizePoseGraph(int iterations) {
         if (e.fromIdx > 0 && e.toIdx > 0) {
           for (int r = 0; r < 6; ++r) {
             for (int c = 0; c < 6; ++c) {
-              // H_ij = Ji^T * W * Jj (= Ji^T * W)
               double v = Ji[c][r] * W[c];
               H[static_cast<size_t>(idxI + r) * dim + (idxJ + c)] += v;
               H[static_cast<size_t>(idxJ + c) * dim + (idxI + r)] += v;
@@ -234,7 +260,6 @@ void MapBackend::optimizePoseGraph(int iterations) {
       }
 
       for (int d = 0; d < dim; ++d) H[static_cast<size_t>(d) * dim + d] += 1e-2;
-      std::vector<double> dx;
       if (!solveSPD(H, b, dx, dim)) break;
 
       double maxStep = 0.0;
@@ -247,18 +272,25 @@ void MapBackend::optimizePoseGraph(int iterations) {
         for (float v : xi) maxStep = std::max(maxStep, static_cast<double>(std::abs(v)));
         keyframes_[i].T_world_base = keyframes_[i].T_world_base * SE3::exp(xi);
         keyframes_[i].T_world_base.R = keyframes_[i].T_world_base.R.orthonormalized();
-        keyframes_[i].T_world_cam = keyframes_[i].T_world_base * T_base_cam_;
       }
       if (maxStep < 1e-4) break;
-    } else {
-      // Scalable block Gauss-Seidel relaxation for large maps (> 80 keyframes)
-      std::vector<std::vector<int>> incident(n);
-      for (int ei = 0; ei < static_cast<int>(edges_.size()); ++ei) {
-        incident[edges_[ei].fromIdx].push_back(ei);
-        incident[edges_[ei].toIdx].push_back(ei);
+    }
+  } else {
+    // Hoist adjacency list out of relaxation loop; run forward+backward sweeps for faster convergence
+    std::vector<std::vector<int>> incident(n);
+    for (int ei = 0; ei < static_cast<int>(edges_.size()); ++ei) {
+      const auto& e = edges_[ei];
+      if (e.fromIdx >= 0 && e.fromIdx < n && e.toIdx >= 0 && e.toIdx < n) {
+        incident[e.fromIdx].push_back(ei);
+        incident[e.toIdx].push_back(ei);
       }
+    }
+    const int sweeps = std::max(iterations * 4, 48);
+    for (int iter = 0; iter < sweeps; ++iter) {
       double maxStep = 0.0;
-      for (int i = 1; i < n; ++i) {
+      const bool forward = (iter % 2) == 0;
+      for (int stepIdx = 0; stepIdx < n - 1; ++stepIdx) {
+        int i = forward ? (1 + stepIdx) : (n - 1 - stepIdx);
         std::array<double, 6> acc = {0, 0, 0, 0, 0, 0};
         double wT = 0.0, wR = 0.0;
         for (int ei : incident[i]) {
@@ -274,13 +306,13 @@ void MapBackend::optimizePoseGraph(int iterations) {
         }
         if (wT > 0.0 && wR > 0.0) {
           std::array<float, 6> xi = {
-              static_cast<float>(acc[0] / wT), static_cast<float>(acc[1] / wT), static_cast<float>(acc[2] / wT),
-              static_cast<float>(acc[3] / wR), static_cast<float>(acc[4] / wR), static_cast<float>(acc[5] / wR),
+              static_cast<float>(0.85 * acc[0] / wT), static_cast<float>(0.85 * acc[1] / wT),
+              static_cast<float>(0.85 * acc[2] / wT), static_cast<float>(0.85 * acc[3] / wR),
+              static_cast<float>(0.85 * acc[4] / wR), static_cast<float>(0.85 * acc[5] / wR),
           };
           for (float v : xi) maxStep = std::max(maxStep, static_cast<double>(std::abs(v)));
           keyframes_[i].T_world_base = keyframes_[i].T_world_base * SE3::exp(xi);
           keyframes_[i].T_world_base.R = keyframes_[i].T_world_base.R.orthonormalized();
-          keyframes_[i].T_world_cam = keyframes_[i].T_world_base * T_base_cam_;
         }
       }
       if (maxStep < 1e-4) break;
@@ -299,14 +331,11 @@ void MapBackend::syncSubmapPoses() {
 }
 
 void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
-  if (submaps_.empty()) return;
+  if (submaps_.empty() || !T_world_cam.isFinite()) return;
   Submap& sm = submaps_.back();
   SE3 T_sm_cam = sm.T_world_submap.inverse() * T_world_cam;
 
-  const size_t currentTotal = totalVoxels();
-  const bool atCap = currentTotal >= maxVoxels_;
-
-  // Stride 2 over 320x200 -> up to 16,000 depth pixels fused per frame in ~1.5 ms
+  size_t currentTotal = totalVoxels();
   constexpr int kFuseStep = 2;
   constexpr uint16_t kMaxWeight = 24;
 
@@ -317,6 +346,7 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
       if (z <= 0.0f) continue;
 
       Vec3f pSm = T_sm_cam.transform(frame.vertices[idx]);
+      if (!pSm.isFinite()) continue;
       Vec3f nSm = T_sm_cam.R * frame.normals[idx];
 
       VoxelKey key{
@@ -327,7 +357,7 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
 
       auto it = sm.voxels.find(key);
       if (it == sm.voxels.end()) {
-        if (atCap) continue;
+        if (currentTotal >= maxVoxels_) continue;
         Voxel v;
         v.x = pSm.x; v.y = pSm.y; v.z = pSm.z;
         v.nx = nSm.x; v.ny = nSm.y; v.nz = nSm.z;
@@ -336,6 +366,7 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
         v.b = frame.rgb[idx * 3 + 2];
         v.weight = 1;
         sm.voxels.emplace(key, v);
+        ++currentTotal;
       } else {
         Voxel& v = it->second;
         uint16_t nw = static_cast<uint16_t>(std::min<int>(kMaxWeight, v.weight + 1));
@@ -371,7 +402,6 @@ void MapBackend::extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight) 
   out.trajectory.clear();
   out.loopLines.clear();
 
-  // If the map has very few observations yet (first frame), allow weight >= 1 so the user sees immediate feedback
   uint16_t effectiveMinWeight = (keyframes_.size() <= 1) ? 1 : minWeight;
 
   size_t est = totalVoxels();
@@ -403,8 +433,9 @@ void MapBackend::extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight) 
     out.trajectory.push_back(kf.T_world_base.t.z + 0.08f);
   }
 
+  const int nKf = static_cast<int>(keyframes_.size());
   for (const auto& e : edges_) {
-    if (!e.isLoop) continue;
+    if (!e.isLoop || e.fromIdx < 0 || e.fromIdx >= nKf || e.toIdx < 0 || e.toIdx >= nKf) continue;
     const Vec3f& a = keyframes_[e.fromIdx].T_world_base.t;
     const Vec3f& b = keyframes_[e.toIdx].T_world_base.t;
     out.loopLines.push_back(a.x); out.loopLines.push_back(a.y); out.loopLines.push_back(a.z + 0.10f);
@@ -412,9 +443,8 @@ void MapBackend::extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight) 
   }
 
   out.robotPose = currentBasePose_;
-  out.cameraPose = currentBasePose_ * T_base_cam_;
   out.numVoxels = count;
-  out.numKeyframes = static_cast<int>(keyframes_.size());
+  out.numKeyframes = nKf;
   out.numLoops = loopCount_;
 }
 
@@ -422,111 +452,149 @@ bool MapBackend::saveMapBinary(const std::string& path) const {
   std::ofstream f(path, std::ios::binary | std::ios::trunc);
   if (!f.is_open()) return false;
 
-  auto writeVal = [&](const auto& v) {
-    f.write(reinterpret_cast<const char*>(&v), sizeof(v));
-  };
-
-  writeVal(kMapMagic);
-  writeVal(kMapVersion);
-  writeVal(voxelSizeM_);
-  writeVal(loopCount_);
+  if (!writePod(f, kMapMagic) || !writePod(f, kMapVersion) ||
+      !writePod(f, voxelSizeM_) || !writePod(f, loopCount_)) {
+    return false;
+  }
 
   uint32_t kfCount = static_cast<uint32_t>(keyframes_.size());
-  writeVal(kfCount);
+  if (!writePod(f, kfCount)) return false;
   for (const auto& kf : keyframes_) {
-    writeVal(kf.id);
-    writeVal(kf.stampSec);
-    writeVal(kf.submapIdx);
-    writeVal(kf.T_world_base);
+    if (!writePod(f, kf.stampSec) || !writeSE3(f, kf.T_world_base)) return false;
+    uint32_t kpCount = static_cast<uint32_t>(kf.keypoints.size());
+    if (!writePod(f, kpCount)) return false;
+    for (const auto& kp : kf.keypoints) {
+      if (!writePod(f, kp.pCam.x) || !writePod(f, kp.pCam.y) || !writePod(f, kp.pCam.z)) return false;
+      f.write(reinterpret_cast<const char*>(kp.desc.data()), sizeof(kp.desc));
+      if (!f) return false;
+    }
   }
 
   uint32_t edgeCount = static_cast<uint32_t>(edges_.size());
-  writeVal(edgeCount);
+  if (!writePod(f, edgeCount)) return false;
   for (const auto& e : edges_) {
-    writeVal(e.fromIdx);
-    writeVal(e.toIdx);
-    writeVal(e.T_from_to);
-    writeVal(e.infoTrans);
-    writeVal(e.infoRot);
     uint8_t isLoop = e.isLoop ? 1 : 0;
-    writeVal(isLoop);
+    if (!writePod(f, e.fromIdx) || !writePod(f, e.toIdx) || !writeSE3(f, e.T_from_to) ||
+        !writePod(f, e.infoTrans) || !writePod(f, e.infoRot) || !writePod(f, isLoop)) {
+      return false;
+    }
   }
 
   uint32_t smCount = static_cast<uint32_t>(submaps_.size());
-  writeVal(smCount);
+  if (!writePod(f, smCount)) return false;
   for (const auto& sm : submaps_) {
-    writeVal(sm.anchorKfIdx);
-    writeVal(sm.T_world_submap);
     uint32_t vCount = static_cast<uint32_t>(sm.voxels.size());
-    writeVal(vCount);
+    if (!writePod(f, sm.anchorKfIdx) || !writeSE3(f, sm.T_world_submap) || !writePod(f, vCount)) {
+      return false;
+    }
     for (const auto& kv : sm.voxels) {
-      writeVal(kv.first);
-      writeVal(kv.second);
+      const VoxelKey& k = kv.first;
+      const Voxel& v = kv.second;
+      if (!writePod(f, k.x) || !writePod(f, k.y) || !writePod(f, k.z) ||
+          !writePod(f, v.x) || !writePod(f, v.y) || !writePod(f, v.z) ||
+          !writePod(f, v.nx) || !writePod(f, v.ny) || !writePod(f, v.nz) ||
+          !writePod(f, v.r) || !writePod(f, v.g) || !writePod(f, v.b) ||
+          !writePod(f, v.weight)) {
+        return false;
+      }
     }
   }
-  return f.good();
+
+  f.flush();
+  f.close();
+  return !f.fail();
 }
 
 bool MapBackend::loadMapBinary(const std::string& path) {
   std::ifstream f(path, std::ios::binary);
   if (!f.is_open()) return false;
 
-  auto readVal = [&](auto& v) -> bool {
-    return static_cast<bool>(f.read(reinterpret_cast<char*>(&v), sizeof(v)));
-  };
-
   uint32_t magic = 0, ver = 0;
   float voxelSize = 0.0f;
   int loops = 0;
-  if (!readVal(magic) || magic != kMapMagic) return false;
-  if (!readVal(ver) || ver != kMapVersion) return false;
-  if (!readVal(voxelSize) || voxelSize <= 0.0f) return false;
-  if (!readVal(loops)) return false;
+  if (!readPod(f, magic) || magic != kMapMagic) return false;
+  if (!readPod(f, ver) || ver != kMapVersion) return false;
+  if (!readPod(f, voxelSize) || !std::isfinite(voxelSize) || voxelSize < 0.005f || voxelSize > 1.0f) return false;
+  if (!readPod(f, loops) || loops < 0) return false;
 
   uint32_t kfCount = 0;
-  if (!readVal(kfCount) || kfCount > 100000) return false;
+  if (!readPod(f, kfCount) || kfCount > 100000) return false;
   std::vector<Keyframe> kfs(kfCount);
   for (uint32_t i = 0; i < kfCount; ++i) {
-    if (!readVal(kfs[i].id) || !readVal(kfs[i].stampSec) ||
-        !readVal(kfs[i].submapIdx) || !readVal(kfs[i].T_world_base)) {
+    uint32_t kpCount = 0;
+    if (!readPod(f, kfs[i].stampSec) || !std::isfinite(kfs[i].stampSec) ||
+        !readSE3(f, kfs[i].T_world_base) || !readPod(f, kpCount) || kpCount > 2000) {
       return false;
     }
-    kfs[i].T_world_cam = kfs[i].T_world_base * T_base_cam_;
+    kfs[i].keypoints.resize(kpCount);
+    for (uint32_t j = 0; j < kpCount; ++j) {
+      auto& kp = kfs[i].keypoints[j];
+      if (!readPod(f, kp.pCam.x) || !readPod(f, kp.pCam.y) || !readPod(f, kp.pCam.z) || !kp.pCam.isFinite()) {
+        return false;
+      }
+      f.read(reinterpret_cast<char*>(kp.desc.data()), sizeof(kp.desc));
+      if (!f) return false;
+    }
   }
 
   uint32_t edgeCount = 0;
-  if (!readVal(edgeCount) || edgeCount > 500000) return false;
+  if (!readPod(f, edgeCount) || edgeCount > 500000) return false;
   std::vector<PoseGraphEdge> edges(edgeCount);
   for (uint32_t i = 0; i < edgeCount; ++i) {
     uint8_t isLoop = 0;
-    if (!readVal(edges[i].fromIdx) || !readVal(edges[i].toIdx) ||
-        !readVal(edges[i].T_from_to) || !readVal(edges[i].infoTrans) ||
-        !readVal(edges[i].infoRot) || !readVal(isLoop)) {
+    if (!readPod(f, edges[i].fromIdx) || !readPod(f, edges[i].toIdx) ||
+        !readSE3(f, edges[i].T_from_to) || !readPod(f, edges[i].infoTrans) ||
+        !readPod(f, edges[i].infoRot) || !readPod(f, isLoop)) {
+      return false;
+    }
+    if (edges[i].fromIdx < 0 || edges[i].toIdx < 0 ||
+        static_cast<uint32_t>(edges[i].fromIdx) >= kfCount ||
+        static_cast<uint32_t>(edges[i].toIdx) >= kfCount ||
+        !std::isfinite(edges[i].infoTrans) || !std::isfinite(edges[i].infoRot) ||
+        edges[i].infoTrans <= 0.0f || edges[i].infoRot <= 0.0f) {
       return false;
     }
     edges[i].isLoop = (isLoop != 0);
   }
 
   uint32_t smCount = 0;
-  if (!readVal(smCount) || smCount > 50000) return false;
+  if (!readPod(f, smCount) || smCount > 50000) return false;
   std::vector<Submap> sms(smCount);
+  size_t loadedVoxels = 0;
   for (uint32_t i = 0; i < smCount; ++i) {
     uint32_t vCount = 0;
-    if (!readVal(sms[i].anchorKfIdx) || !readVal(sms[i].T_world_submap) || !readVal(vCount) || vCount > 1000000) {
+    if (!readPod(f, sms[i].anchorKfIdx) || !readSE3(f, sms[i].T_world_submap) || !readPod(f, vCount)) {
       return false;
     }
-    sms[i].voxels.reserve(vCount);
+    if (kfCount > 0 && (sms[i].anchorKfIdx < 0 || static_cast<uint32_t>(sms[i].anchorKfIdx) >= kfCount)) {
+      return false;
+    }
+    if (vCount > maxVoxels_ || loadedVoxels + vCount > maxVoxels_) return false;
+    sms[i].voxels.reserve(std::min<size_t>(vCount, 65536));
     for (uint32_t j = 0; j < vCount; ++j) {
-      VoxelKey key{};
+      VoxelKey k{};
       Voxel v{};
-      if (!readVal(key) || !readVal(v)) return false;
-      sms[i].voxels.emplace(key, v);
+      if (!readPod(f, k.x) || !readPod(f, k.y) || !readPod(f, k.z) ||
+          !readPod(f, v.x) || !readPod(f, v.y) || !readPod(f, v.z) ||
+          !readPod(f, v.nx) || !readPod(f, v.ny) || !readPod(f, v.nz) ||
+          !readPod(f, v.r) || !readPod(f, v.g) || !readPod(f, v.b) ||
+          !readPod(f, v.weight)) {
+        return false;
+      }
+      if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z) ||
+          !std::isfinite(v.nx) || !std::isfinite(v.ny) || !std::isfinite(v.nz) ||
+          !std::isfinite(v.r) || !std::isfinite(v.g) || !std::isfinite(v.b)) {
+        return false;
+      }
+      sms[i].voxels.emplace(k, v);
+      ++loadedVoxels;
     }
   }
 
   voxelSizeM_ = voxelSize;
   invVoxelSize_ = 1.0f / voxelSize;
   loopCount_ = loops;
+  lastLoopKfIdx_ = -1000;
   keyframes_ = std::move(kfs);
   edges_ = std::move(edges);
   submaps_ = std::move(sms);
@@ -538,28 +606,10 @@ bool MapBackend::loadMapBinary(const std::string& path) {
 bool MapBackend::exportPly(const std::string& path, uint16_t minWeight) const {
   uint16_t effectiveMin = (keyframes_.size() <= 1) ? 1 : minWeight;
 
-  struct PlyVertex {
-    float x, y, z, nx, ny, nz;
-    uint8_t r, g, b;
-  };
-  static_assert(sizeof(PlyVertex) == 28 || sizeof(PlyVertex) == 27, "Unexpected alignment");
-
-  std::vector<PlyVertex> verts;
-  verts.reserve(totalVoxels());
+  size_t vertCount = 0;
   for (const auto& sm : submaps_) {
-    const SE3& T = sm.T_world_submap;
     for (const auto& kv : sm.voxels) {
-      const Voxel& v = kv.second;
-      if (v.weight < effectiveMin) continue;
-      Vec3f pw = T.transform({v.x, v.y, v.z});
-      Vec3f nw = (T.R * Vec3f{v.nx, v.ny, v.nz}).normalized();
-      verts.push_back({
-          pw.x, pw.y, pw.z,
-          nw.x, nw.y, nw.z,
-          static_cast<uint8_t>(std::clamp(v.r, 0.0f, 255.0f)),
-          static_cast<uint8_t>(std::clamp(v.g, 0.0f, 255.0f)),
-          static_cast<uint8_t>(std::clamp(v.b, 0.0f, 255.0f)),
-      });
+      if (kv.second.weight >= effectiveMin) ++vertCount;
     }
   }
 
@@ -570,7 +620,7 @@ bool MapBackend::exportPly(const std::string& path, uint16_t minWeight) const {
   hdr << "ply\n"
       << "format binary_little_endian 1.0\n"
       << "comment Generated by ROSpider Tablet RGB-D VSLAM\n"
-      << "element vertex " << verts.size() << "\n"
+      << "element vertex " << vertCount << "\n"
       << "property float x\n"
       << "property float y\n"
       << "property float z\n"
@@ -583,14 +633,44 @@ bool MapBackend::exportPly(const std::string& path, uint16_t minWeight) const {
       << "end_header\n";
   std::string h = hdr.str();
   f.write(h.data(), static_cast<std::streamsize>(h.size()));
+  if (!f) return false;
 
-  for (const auto& v : verts) {
-    float floats[6] = {v.x, v.y, v.z, v.nx, v.ny, v.nz};
-    uint8_t cols[3] = {v.r, v.g, v.b};
-    f.write(reinterpret_cast<const char*>(floats), sizeof(floats));
-    f.write(reinterpret_cast<const char*>(cols), sizeof(cols));
+  // Stream vertices in 64 KB chunks to avoid huge temporary allocations & per-vertex syscalls
+  constexpr size_t kRecordBytes = 27;  // 6 * float + 3 * uint8
+  constexpr size_t kBufCap = 2400 * kRecordBytes;
+  std::vector<uint8_t> outBuf;
+  outBuf.reserve(kBufCap);
+
+  auto flushBuf = [&]() -> bool {
+    if (outBuf.empty()) return true;
+    f.write(reinterpret_cast<const char*>(outBuf.data()), static_cast<std::streamsize>(outBuf.size()));
+    outBuf.clear();
+    return static_cast<bool>(f);
+  };
+
+  for (const auto& sm : submaps_) {
+    const SE3& T = sm.T_world_submap;
+    for (const auto& kv : sm.voxels) {
+      const Voxel& v = kv.second;
+      if (v.weight < effectiveMin) continue;
+      Vec3f pw = T.transform({v.x, v.y, v.z});
+      Vec3f nw = (T.R * Vec3f{v.nx, v.ny, v.nz}).normalized();
+      float floats[6] = {pw.x, pw.y, pw.z, nw.x, nw.y, nw.z};
+      uint8_t cols[3] = {
+          static_cast<uint8_t>(std::clamp(v.r, 0.0f, 255.0f)),
+          static_cast<uint8_t>(std::clamp(v.g, 0.0f, 255.0f)),
+          static_cast<uint8_t>(std::clamp(v.b, 0.0f, 255.0f)),
+      };
+      const uint8_t* fb = reinterpret_cast<const uint8_t*>(floats);
+      outBuf.insert(outBuf.end(), fb, fb + sizeof(floats));
+      outBuf.insert(outBuf.end(), cols, cols + sizeof(cols));
+      if (outBuf.size() >= kBufCap && !flushBuf()) return false;
+    }
   }
-  return f.good();
+  if (!flushBuf()) return false;
+  f.flush();
+  f.close();
+  return !f.fail();
 }
 
 }  // namespace vslam

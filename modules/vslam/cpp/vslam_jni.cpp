@@ -1,7 +1,10 @@
 #include <jni.h>
 
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
+#include <vector>
 
 #include "vslam_engine.hpp"
 
@@ -25,11 +28,18 @@ vslam::VslamEngine* fromHandle(jlong handle) {
 extern "C" {
 
 JNIEXPORT jlong JNICALL Java_org_veilnet_vslam_VslamNative_nativeCreate(JNIEnv*, jclass) {
-  return reinterpret_cast<jlong>(new vslam::VslamEngine());
+  try {
+    return reinterpret_cast<jlong>(new vslam::VslamEngine());
+  } catch (...) {
+    return 0;
+  }
 }
 
 JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeDestroy(JNIEnv*, jclass, jlong handle) {
-  delete fromHandle(handle);
+  try {
+    delete fromHandle(handle);
+  } catch (...) {
+  }
 }
 
 JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeConfigure(
@@ -50,165 +60,201 @@ JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeConfigure(
     jfloat camRoll,
     jfloat camPitch,
     jfloat camYaw) {
-  auto* eng = fromHandle(handle);
-  if (!eng) return;
-  vslam::VslamConfig cfg;
-  cfg.topics.rgb = toStdString(env, rgbTopic);
-  cfg.topics.depth = toStdString(env, depthTopic);
-  cfg.topics.rgbInfo = toStdString(env, rgbInfoTopic);
-  cfg.topics.depthInfo = toStdString(env, depthInfoTopic);
-  cfg.topics.odom = toStdString(env, odomTopic);
-  cfg.topics.imu = toStdString(env, imuTopic);
-  cfg.minDepthM = minDepthM;
-  cfg.maxDepthM = maxDepthM;
-  cfg.camX = camX;
-  cfg.camY = camY;
-  cfg.camZ = camZ;
-  cfg.camRoll = camRoll;
-  cfg.camPitch = camPitch;
-  cfg.camYaw = camYaw;
-  eng->configure(cfg);
+  try {
+    auto* eng = fromHandle(handle);
+    if (!eng) return;
+    vslam::VslamConfig cfg;
+    cfg.topics.rgb = toStdString(env, rgbTopic);
+    cfg.topics.depth = toStdString(env, depthTopic);
+    cfg.topics.rgbInfo = toStdString(env, rgbInfoTopic);
+    cfg.topics.depthInfo = toStdString(env, depthInfoTopic);
+    cfg.topics.odom = toStdString(env, odomTopic);
+    cfg.topics.imu = toStdString(env, imuTopic);
+    cfg.minDepthM = std::isfinite(minDepthM) && minDepthM > 0.05f ? minDepthM : 0.15f;
+    cfg.maxDepthM = std::isfinite(maxDepthM) && maxDepthM > cfg.minDepthM ? maxDepthM : 4.0f;
+    cfg.camX = std::isfinite(camX) ? camX : 0.0574f;
+    cfg.camY = std::isfinite(camY) ? camY : 0.0001f;
+    cfg.camZ = std::isfinite(camZ) ? camZ : 0.1199f;
+    cfg.camRoll = std::isfinite(camRoll) ? camRoll : 0.0f;
+    cfg.camPitch = std::isfinite(camPitch) ? camPitch : 0.0f;
+    cfg.camYaw = std::isfinite(camYaw) ? camYaw : 0.0f;
+    eng->configure(cfg);
+  } catch (...) {
+  }
 }
 
 JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeStart(JNIEnv*, jclass, jlong handle) {
-  if (auto* eng = fromHandle(handle)) eng->start();
+  try {
+    if (auto* eng = fromHandle(handle)) eng->start();
+  } catch (...) {
+  }
 }
 
 JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativePause(JNIEnv*, jclass, jlong handle) {
-  if (auto* eng = fromHandle(handle)) eng->pause();
+  try {
+    if (auto* eng = fromHandle(handle)) eng->pause();
+  } catch (...) {
+  }
 }
 
 JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeReset(JNIEnv*, jclass, jlong handle) {
-  if (auto* eng = fromHandle(handle)) eng->reset();
+  try {
+    if (auto* eng = fromHandle(handle)) eng->reset();
+  } catch (...) {
+  }
 }
 
 JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeIngestCbor(
     JNIEnv* env, jclass, jlong handle, jbyteArray data, jint length) {
-  auto* eng = fromHandle(handle);
-  if (!eng || !data || length <= 0) return;
-  jbyte* ptr = env->GetByteArrayElements(data, nullptr);
-  if (!ptr) return;
-  eng->ingestCbor(reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(length));
-  env->ReleaseByteArrayElements(data, ptr, JNI_ABORT);
+  try {
+    auto* eng = fromHandle(handle);
+    if (!eng || !data || length <= 0) return;
+    jsize arrLen = env->GetArrayLength(data);
+    if (length > arrLen) return;
+    // Copy out and release immediately so ART does not pin the Java array across VSLAM tracking
+    std::vector<uint8_t> buf(static_cast<size_t>(length));
+    env->GetByteArrayRegion(data, 0, length, reinterpret_cast<jbyte*>(buf.data()));
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      return;
+    }
+    eng->ingestCbor(buf.data(), buf.size());
+  } catch (...) {
+  }
 }
 
 JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeIngestJson(
     JNIEnv* env, jclass, jlong handle, jstring json) {
-  auto* eng = fromHandle(handle);
-  if (!eng || !json) return;
-  eng->ingestJson(toStdString(env, json));
+  try {
+    auto* eng = fromHandle(handle);
+    if (!eng || !json) return;
+    eng->ingestJson(toStdString(env, json));
+  } catch (...) {
+  }
 }
 
 // Returns packed float array:
 // [0]=status, [1]=fps, [2]=voxels, [3]=keyframes, [4]=loops, [5]=visInliers, [6]=icpInliers,
-// [7]=x, [8]=y, [9]=z, [10]=yaw, [11]=loopJustClosed
+// [7]=x, [8]=y, [9]=z, [10]=yaw
 JNIEXPORT jfloatArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetStats(
     JNIEnv* env, jclass, jlong handle) {
-  jfloatArray out = env->NewFloatArray(12);
-  if (!out) return nullptr;
-  float vals[12] = {0};
-  if (auto* eng = fromHandle(handle)) {
-    vslam::VslamStats s = eng->getStats();
-    vals[0] = static_cast<float>(static_cast<int>(s.status));
-    vals[1] = s.fps;
-    vals[2] = static_cast<float>(s.voxelCount);
-    vals[3] = static_cast<float>(s.keyframeCount);
-    vals[4] = static_cast<float>(s.loopCount);
-    vals[5] = static_cast<float>(s.visualInliers);
-    vals[6] = static_cast<float>(s.icpInliers);
-    vals[7] = s.x;
-    vals[8] = s.y;
-    vals[9] = s.z;
-    vals[10] = s.yaw;
-    vals[11] = s.loopJustClosed ? 1.0f : 0.0f;
-  }
-  env->SetFloatArrayRegion(out, 0, 12, vals);
-  return out;
-}
-
-// Packs render snapshot into a single ByteBuffer-friendly byte array when version != lastVersion:
-// Layout (little-endian):
-//   int64  version
-//   int32  numPoints
-//   int32  numTrajPoints
-//   int32  numLoopVerts (2 * numLoops)
-//   float[12] robotPose (R[9], t[3])
-//   float[numPoints * 3] positions
-//   uint8[numPoints * 4] colors (RGBA)
-//   float[numTrajPoints * 3] trajectory
-//   float[numLoopVerts * 3] loopLines
-// Returns null if unchanged.
-JNIEXPORT jbyteArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetRenderSnapshot(
-    JNIEnv* env, jclass, jlong handle, jlong lastVersion) {
-  auto* eng = fromHandle(handle);
-  if (!eng) return nullptr;
-
-  vslam::RenderSnapshot snap;
-  if (!eng->getRenderSnapshotIfChanged(static_cast<uint64_t>(lastVersion), snap)) {
+  try {
+    jfloatArray out = env->NewFloatArray(11);
+    if (!out) return nullptr;
+    float vals[11] = {0};
+    if (auto* eng = fromHandle(handle)) {
+      vslam::VslamStats s = eng->getStats();
+      vals[0] = static_cast<float>(static_cast<int>(s.status));
+      vals[1] = s.fps;
+      vals[2] = static_cast<float>(s.voxelCount);
+      vals[3] = static_cast<float>(s.keyframeCount);
+      vals[4] = static_cast<float>(s.loopCount);
+      vals[5] = static_cast<float>(s.visualInliers);
+      vals[6] = static_cast<float>(s.icpInliers);
+      vals[7] = s.x;
+      vals[8] = s.y;
+      vals[9] = s.z;
+      vals[10] = s.yaw;
+    }
+    env->SetFloatArrayRegion(out, 0, 11, vals);
+    return out;
+  } catch (...) {
     return nullptr;
   }
+}
 
-  const int32_t numPoints = snap.numVoxels;
-  const int32_t numTraj = static_cast<int32_t>(snap.trajectory.size() / 3);
-  const int32_t numLoopVerts = static_cast<int32_t>(snap.loopLines.size() / 3);
+// Packs render snapshot into a little-endian byte array when version != lastVersion.
+JNIEXPORT jbyteArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetRenderSnapshot(
+    JNIEnv* env, jclass, jlong handle, jlong lastVersion) {
+  try {
+    auto* eng = fromHandle(handle);
+    if (!eng) return nullptr;
 
-  const size_t headerBytes = 8 + 4 + 4 + 4 + 12 * 4;
-  const size_t posBytes = static_cast<size_t>(numPoints) * 3 * 4;
-  const size_t colBytes = static_cast<size_t>(numPoints) * 4;
-  const size_t trajBytes = static_cast<size_t>(numTraj) * 3 * 4;
-  const size_t loopBytes = static_cast<size_t>(numLoopVerts) * 3 * 4;
-  const size_t totalBytes = headerBytes + posBytes + colBytes + trajBytes + loopBytes;
-
-  jbyteArray arr = env->NewByteArray(static_cast<jsize>(totalBytes));
-  if (!arr) return nullptr;
-
-  jbyte* dst = env->GetByteArrayElements(arr, nullptr);
-  if (!dst) return nullptr;
-
-  uint8_t* p = reinterpret_cast<uint8_t*>(dst);
-  auto put = [&](const void* src, size_t n) {
-    if (n > 0) {
-      std::memcpy(p, src, n);
-      p += n;
+    vslam::RenderSnapshot snap;
+    if (!eng->getRenderSnapshotIfChanged(static_cast<uint64_t>(lastVersion), snap)) {
+      return nullptr;
     }
-  };
 
-  int64_t ver = static_cast<int64_t>(snap.version);
-  put(&ver, 8);
-  put(&numPoints, 4);
-  put(&numTraj, 4);
-  put(&numLoopVerts, 4);
-  put(snap.robotPose.R.m, 9 * 4);
-  float t[3] = {snap.robotPose.t.x, snap.robotPose.t.y, snap.robotPose.t.z};
-  put(t, 3 * 4);
-  put(snap.positions.data(), posBytes);
-  put(snap.colors.data(), colBytes);
-  put(snap.trajectory.data(), trajBytes);
-  put(snap.loopLines.data(), loopBytes);
+    if (snap.numVoxels < 0 ||
+        snap.positions.size() != static_cast<size_t>(snap.numVoxels) * 3 ||
+        snap.colors.size() != static_cast<size_t>(snap.numVoxels) * 4) {
+      return nullptr;
+    }
 
-  env->ReleaseByteArrayElements(arr, dst, 0);
-  return arr;
+    const int32_t numPoints = snap.numVoxels;
+    const int32_t numTraj = static_cast<int32_t>(snap.trajectory.size() / 3);
+    const int32_t numLoopVerts = static_cast<int32_t>(snap.loopLines.size() / 3);
+
+    const size_t headerBytes = 8 + 4 + 4 + 4 + 12 * 4;
+    const size_t posBytes = static_cast<size_t>(numPoints) * 3 * 4;
+    const size_t colBytes = static_cast<size_t>(numPoints) * 4;
+    const size_t trajBytes = static_cast<size_t>(numTraj) * 3 * 4;
+    const size_t loopBytes = static_cast<size_t>(numLoopVerts) * 3 * 4;
+    const size_t totalBytes = headerBytes + posBytes + colBytes + trajBytes + loopBytes;
+    if (totalBytes > static_cast<size_t>(std::numeric_limits<jsize>::max())) return nullptr;
+
+    std::vector<uint8_t> packed(totalBytes);
+    uint8_t* p = packed.data();
+    auto put = [&](const void* src, size_t n) {
+      if (n > 0) {
+        std::memcpy(p, src, n);
+        p += n;
+      }
+    };
+
+    int64_t ver = static_cast<int64_t>(snap.version);
+    put(&ver, 8);
+    put(&numPoints, 4);
+    put(&numTraj, 4);
+    put(&numLoopVerts, 4);
+    put(snap.robotPose.R.m, 9 * 4);
+    float t[3] = {snap.robotPose.t.x, snap.robotPose.t.y, snap.robotPose.t.z};
+    put(t, 3 * 4);
+    put(snap.positions.data(), posBytes);
+    put(snap.colors.data(), colBytes);
+    put(snap.trajectory.data(), trajBytes);
+    put(snap.loopLines.data(), loopBytes);
+
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(totalBytes));
+    if (!arr) return nullptr;
+    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(totalBytes), reinterpret_cast<const jbyte*>(packed.data()));
+    return arr;
+  } catch (...) {
+    return nullptr;
+  }
 }
 
 JNIEXPORT jboolean JNICALL Java_org_veilnet_vslam_VslamNative_nativeSaveMap(
     JNIEnv* env, jclass, jlong handle, jstring path) {
-  auto* eng = fromHandle(handle);
-  if (!eng || !path) return JNI_FALSE;
-  return eng->saveMap(toStdString(env, path)) ? JNI_TRUE : JNI_FALSE;
+  try {
+    auto* eng = fromHandle(handle);
+    if (!eng || !path) return JNI_FALSE;
+    return eng->saveMap(toStdString(env, path)) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
 }
 
 JNIEXPORT jboolean JNICALL Java_org_veilnet_vslam_VslamNative_nativeLoadMap(
     JNIEnv* env, jclass, jlong handle, jstring path) {
-  auto* eng = fromHandle(handle);
-  if (!eng || !path) return JNI_FALSE;
-  return eng->loadMap(toStdString(env, path)) ? JNI_TRUE : JNI_FALSE;
+  try {
+    auto* eng = fromHandle(handle);
+    if (!eng || !path) return JNI_FALSE;
+    return eng->loadMap(toStdString(env, path)) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
 }
 
 JNIEXPORT jboolean JNICALL Java_org_veilnet_vslam_VslamNative_nativeExportPly(
     JNIEnv* env, jclass, jlong handle, jstring path) {
-  auto* eng = fromHandle(handle);
-  if (!eng || !path) return JNI_FALSE;
-  return eng->exportPly(toStdString(env, path)) ? JNI_TRUE : JNI_FALSE;
+  try {
+    auto* eng = fromHandle(handle);
+    if (!eng || !path) return JNI_FALSE;
+    return eng->exportPly(toStdString(env, path)) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
 }
 
 }  // extern "C"

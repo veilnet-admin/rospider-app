@@ -18,11 +18,8 @@ struct Intrinsics {
 };
 
 struct Keypoint3D {
-  float u = 0.0f;
-  float v = 0.0f;
-  float response = 0.0f;
-  Vec3f pCam{};                      // 3D point in camera optical frame (m)
-  std::array<uint64_t, 4> desc{};    // 256-bit rBRIEF descriptor
+  Vec3f pCam{};                    // 3D point in camera optical frame (m)
+  std::array<uint64_t, 4> desc{};  // 256-bit rBRIEF descriptor
 };
 
 struct RgbdFrame {
@@ -36,6 +33,7 @@ struct RgbdFrame {
   std::vector<Vec3f> vertices; // width * height in camera optical frame
   std::vector<Vec3f> normals;  // width * height unit normals in camera optical frame (0 if invalid)
   std::vector<Keypoint3D> keypoints;
+  std::vector<float> scoreScratch;  // reusable FAST score scratch buffer
 };
 
 struct TrackingResult {
@@ -48,19 +46,23 @@ struct TrackingResult {
 };
 
 // Build a downsampled (2x2) RGB-D frame with median-filtered metric depth, vertices, normals, and FAST+rBRIEF keypoints.
-void buildRgbdFrame(
+// Respects row strides (`rgbStepBytes`, `depthStepBytes`) and reads little-endian 16-bit depth without strict-aliasing UB.
+// Returns false on invalid dimensions or intrinsics.
+bool buildRgbdFrame(
     double stampSec,
     const uint8_t* rawRgb,
+    uint32_t rgbStepBytes,
     int rawWidth,
     int rawHeight,
     bool isBgr,
-    const uint16_t* rawDepthMm,
+    const uint8_t* rawDepthBytes,
+    uint32_t depthStepBytes,
     const Intrinsics& fullK,
     float minDepthM,
     float maxDepthM,
     RgbdFrame& out);
 
-// Match two sets of 3D keypoints with Lowe's ratio test and estimate T_ref_cur via 3-point Kabsch RANSAC.
+// Match two sets of 3D keypoints with Lowe's ratio test (0.85) and estimate T_ref_cur via 3-point Kabsch RANSAC.
 bool matchKeypointsRansac(
     const std::vector<Keypoint3D>& refKps,
     const std::vector<Keypoint3D>& curKps,

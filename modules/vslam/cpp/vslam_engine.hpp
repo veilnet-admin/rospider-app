@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -24,10 +23,8 @@ struct VslamConfig {
   float maxDepthM = 4.0f;
   float voxelSizeM = 0.025f;
   int maxVoxels = 400000;
-  // Static transform base_footprint -> camera_link
   float camX = 0.0574f, camY = 0.0001f, camZ = 0.1199f;
   float camRoll = 0.0f, camPitch = 0.0f, camYaw = 0.0f;
-  // Fallback intrinsics before CameraInfo arrives (640x400 Aurora 930)
   Intrinsics defaultIntrinsics{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
 };
 
@@ -40,29 +37,28 @@ struct VslamStats {
   int visualInliers = 0;
   int icpInliers = 0;
   float x = 0.0f, y = 0.0f, z = 0.0f, yaw = 0.0f;
-  bool loopJustClosed = false;
 };
 
 class VslamEngine {
  public:
   VslamEngine();
 
+  // Configure topics, depth range, and camera extrinsics without destroying an already-loaded map.
   void configure(const VslamConfig& cfg);
   void start();
   void pause();
   void reset();
 
-  // Ingest raw frames arriving from the dedicated rosbridge WebSocket.
   void ingestCbor(const uint8_t* data, size_t len);
   void ingestJson(const std::string& json);
 
-  // Direct frame ingestion (for deterministic tests and offline benchmarks).
   void ingestOdom(const RosOdometry& odom);
   void ingestImu(const RosImu& imu);
   void ingestCameraInfo(const RosCameraInfo& info);
   void ingestRgbImage(RosImage&& img);
   void ingestDepthImage(RosImage&& img);
 
+  // Lock-free against heavy tracking/disk I/O (reads cached stats under micro-mutex).
   VslamStats getStats() const;
   bool getRenderSnapshotIfChanged(uint64_t lastVersion, RenderSnapshot& out) const;
   void getRenderSnapshot(RenderSnapshot& out) const;
@@ -76,13 +72,18 @@ class VslamEngine {
   bool lookupOdomPoseLocked(double stampSec, SE3& out) const;
   bool lookupImuAttitudeLocked(double stampSec, float& roll, float& pitch) const;
   void processPairLocked(const RosImage& rgb, const RosImage& depth);
+  void publishStatsLocked();
 
   mutable std::mutex mutex_;
+  mutable std::mutex statsMutex_;
+  mutable std::mutex topicsMutex_;
+
+  TopicNames topics_{};
   VslamConfig cfg_{};
   SE3 T_base_cam_ = SE3::identity();
   Intrinsics fullK_{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
   bool running_ = false;
-  bool hasInitialized_ = false;
+  bool hasRefFrame_ = false;
 
   std::deque<RosImage> rgbQueue_;
   std::deque<RosImage> depthQueue_;
@@ -90,6 +91,7 @@ class VslamEngine {
   std::deque<RosImu> imuBuffer_;
 
   RgbdFrame refFrame_;
+  RgbdFrame curFrameScratch_;
   SE3 T_world_base_ = SE3::identity();
   SE3 lastKfPoseBase_ = SE3::identity();
   bool hasPrevOdom_ = false;
@@ -103,7 +105,7 @@ class VslamEngine {
   float smoothedFps_ = 0.0f;
   int lastVisualInliers_ = 0;
   int lastIcpInliers_ = 0;
-  bool loopJustClosed_ = false;
+  VslamStats cachedStats_{};
 };
 
 }  // namespace vslam

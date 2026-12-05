@@ -34,9 +34,7 @@ struct RosOdometry {
 
 struct RosImu {
   double stampSec = 0.0;
-  Quatf orientation{};
-  Vec3f angularVelocity{};
-  Vec3f linearAcceleration{};
+  Quatf orientation{0.0f, 0.0f, 0.0f, 0.0f};  // all-zero indicates orientation unavailable
 };
 
 enum class ParsedTopicKind {
