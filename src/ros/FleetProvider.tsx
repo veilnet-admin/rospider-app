@@ -5,6 +5,7 @@ import { Fleet } from './fleet'
 import { loadFleet, saveFleet } from './fleetStorage'
 import { RosBridge } from './rosbridge'
 import { INITIAL_STATE, type RobotSession, type SessionState } from './session'
+import { INITIAL_VSLAM_STATE, type VslamState } from './vslam'
 
 const FleetContext = createContext<Fleet | null>(null)
 const RobotContext = createContext<RobotSession | null>(null)
@@ -50,9 +51,14 @@ export function useSession(id: string): RobotSession | undefined {
 
 const noop = () => () => {}
 const idle = () => INITIAL_STATE
+const idleVslam = () => INITIAL_VSLAM_STATE
 
 export function useSessionState(session: RobotSession | undefined): SessionState {
   return useSyncExternalStore(session?.subscribe ?? noop, session?.getState ?? idle)
+}
+
+export function useVslamState(session: RobotSession | undefined): VslamState {
+  return useSyncExternalStore(session?.vslam.subscribe ?? noop, session?.vslam.getState ?? idleVslam)
 }
 
 // how many robots are connected; changes only when that number does

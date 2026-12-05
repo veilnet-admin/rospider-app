@@ -2,6 +2,7 @@ import { createRobot, type Robot } from './commands'
 import type { RobotEntry } from './fleetStore'
 import { PROFILES, type ModeDef, type Profile } from './profiles'
 import type { BridgeLike, BridgeStatus } from './rosbridge'
+import { VslamController, type VslamNativeLike } from './vslam'
 
 // One robot's live connection: its bridge, link health, battery, the mode it
 // is running and whether it has been stopped. Plain TypeScript so screens read it
@@ -65,12 +66,13 @@ export function streamUrl(
   return `${base}&width=${small.width}&height=${Math.round((small.width * camera.height) / camera.width)}&quality=${small.quality}`
 }
 
-export type CarryOver = { stopped?: boolean; pendingStop?: boolean; pendingExits?: ModeDef[] }
+export type CarryOver = { stopped?: boolean; pendingStop?: boolean; pendingExits?: ModeDef[]; vslamNative?: VslamNativeLike }
 
 export class RobotSession {
   readonly bridge: BridgeLike
   readonly robot: Robot
   readonly profile: Profile
+  readonly vslam: VslamController
   entry: RobotEntry
   private state: SessionState
   private listeners = new Set<() => void>()
@@ -98,6 +100,7 @@ export class RobotSession {
     this.profile = PROFILES[entry.type]
     this.bridge = makeBridge()
     this.robot = createRobot(this.bridge, this.profile)
+    this.vslam = new VslamController(entry, this.profile, options.vslamNative)
     this.state = { ...INITIAL_STATE, stopped: options.stopped ?? false }
     this.pendingStop = options.pendingStop ?? false
     this.pendingExits = [...(options.pendingExits ?? [])]
@@ -136,6 +139,7 @@ export class RobotSession {
   // the robot is leaving the app (removed, or replaced by an edit): stop everything it is doing
   dispose() {
     this.standDown()
+    this.vslam.dispose()
     this.stopProbe()
     this.stopHeartbeat()
     for (const undo of this.teardown) undo()
@@ -159,6 +163,7 @@ export class RobotSession {
   // the app went to the background: end modes, action groups and motion, but stay unlocked
   pause() {
     this.standDown()
+    this.vslam.pause()
   }
 
   // STOP: end everything and lock the controls until resume. While stopped, the stop is
