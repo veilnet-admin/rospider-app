@@ -40,6 +40,11 @@ writing a profile.
 - Theme colours come from src/theme/palettes.ts through Tamagui's theme builder
   (`themes.input.ts` generates `themes.ts`).
 - The UI is designed as an Artifact mock-up and approved before it is built.
+- Tablet-side 3D RGB-D VSLAM runs natively on Android (`modules/vslam/`) using each robot's stock
+  RGB-D, `/odom`, `/imu` and `camera_info` topics over a dedicated rosbridge CBOR WebSocket so
+  control traffic is never blocked. It is accessed as a `Map` option in Drive's `Feed` selector
+  (alongside `RGB` and `IR`), continues mapping in the background when switching feeds, always
+  uses a top-down 3rd-person chase camera, and supports saving/reloading maps and `.ply` export.
 
 ## Invariants (verify every run)
 

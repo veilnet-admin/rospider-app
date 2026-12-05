@@ -6,6 +6,16 @@ import { ARM_LEFT_W, ARM_RIGHT_W, ArmWheelsLeft, ArmWheelsRight } from "@/compon
 import { DepthSwitch } from "@/components/drive/DepthSwitch";
 import { LidarMini } from "@/components/drive/LidarMini";
 import { OtherCamera } from "@/components/drive/OtherCamera";
+import { SavedMapsDrawer } from "@/components/drive/SavedMapsDrawer";
+import {
+  CameraSwitch,
+  MapRecenterButton,
+  MapsManagerButton,
+  VslamBackgroundBadge,
+  VslamCameraPip,
+  VslamMetricsStrip,
+  VslamTrackingControls,
+} from "@/components/drive/VslamControls";
 import { Joystick } from "@/components/Joystick";
 import { MjpegView } from "@/components/MjpegView";
 import { ChipGroup, Glass, GLASS, GLASS_BORDER, GLASS_LIGHT } from "@/components/Overlay";
@@ -13,13 +23,14 @@ import { PanelTitle } from "@/components/Panel";
 import { RobotGlyph } from "@/components/icons";
 import { useArmJoints } from "@/hooks/useArmJoints";
 import type { Gait, Stance } from "@/ros/commands";
-import { useRobot, useSessionState } from "@/ros/FleetProvider";
-import { controlsBlocked } from "@/ros/session";
+import { useRobot, useSessionState, useVslamState } from "@/ros/FleetProvider";
+import { controlsBlocked, type RobotSession } from "@/ros/session";
+import { NativeVslamMapView, type VslamStats } from "../../../../modules/vslam";
 import { colorTokens } from "@/theme/palettes";
 import { DriveShaper, sameCommand, ZERO, type Command } from "@/motion/shaping";
 
 type Speed = "slow" | "normal" | "fast";
-type Feed = "rgb" | "ir";
+type Feed = "rgb" | "ir" | "map";
 // what the sticks drive on a robot with an arm
 type Controls = "walk" | "arm";
 
@@ -37,14 +48,23 @@ const MOVE_CARD_W = 228;
 const TURN_CARD_W = 268;
 const LIDAR_W = 228;
 
+// Keying DriveScreen by robot id guarantees clean local UI state (follow, confirmReset, drawer) on A -> B -> A switches
 export default function Drive() {
   const session = useRobot();
+  return <DriveScreen key={session.entry.id} session={session} />;
+}
+
+function DriveScreen({ session }: { session: RobotSession }) {
   const { robot, profile } = session;
   const state = useSessionState(session);
+  const vslam = useVslamState(session);
   const [feed, setFeed] = useState<Feed>("rgb");
   const [depth, setDepth] = useState(false);
   // the depth stream failed to load: the switch says so until it is tried again
   const [depthMissing, setDepthMissing] = useState(false);
+  const [follow, setFollow] = useState(true);
+  const [showPip, setShowPip] = useState(true);
+  const [mapsOpen, setMapsOpen] = useState(false);
   const [speed, setSpeed] = useState<Speed>("normal");
   const [gait, setGait] = useState<Gait>("tripod");
   const [stance, setStance] = useState<Stance>("middle");
@@ -122,29 +142,63 @@ export default function Drive() {
     robot.setGaitAndStance(gait, next);
   };
 
+  // Auto-start VSLAM when entering Map feed while idle & connected
+  const switchFeed = (next: Feed) => {
+    setFeed(next);
+    if (next === "map") {
+      if (vslam.available && !vslam.running && !vslam.busy && vslam.stats.status === "idle" && state.status === "connected") {
+        session.vslam.start();
+      }
+    } else {
+      setMapsOpen(false);
+    }
+  };
+
+  // Controller auto-clears lastLoopClosedAt after 3.5 s so render stays pure and robot switches never flash stale toasts
+  const loopToast = vslam.lastLoopClosedAt !== null;
+
   const rgb = feed === "rgb";
+  const isMap = feed === "map";
 
   return (
     <View flex={1} bg="video" overflow="hidden">
-      <MjpegView
-        url={session.videoUrl(rgb ? profile.feeds.rgb : profile.feeds.ir)}
-        overlayUrl={rgb && depth ? session.videoUrl(profile.feeds.depth) : undefined}
-        onOverlayError={() => {
-          setDepth(false);
-          setDepthMissing(true);
-        }}
-        reloadKey={state.status}
-      />
+      {isMap ? (
+        NativeVslamMapView ? (
+          <NativeVslamMapView
+            style={{ flex: 1 }}
+            robotId={session.entry.id}
+            follow={follow}
+            onFollowChange={(e) => setFollow(e.nativeEvent.follow)}
+          />
+        ) : (
+          <YStack flex={1} items="center" justify="center" bg="video">
+            <Text fontSize="base" color="white" opacity={0.75}>
+              3D VSLAM Map requires the Android tablet build
+            </Text>
+          </YStack>
+        )
+      ) : (
+        <MjpegView
+          url={session.videoUrl(rgb ? profile.feeds.rgb : profile.feeds.ir)}
+          overlayUrl={rgb && depth ? session.videoUrl(profile.feeds.depth) : undefined}
+          onOverlayError={() => {
+            setDepth(false);
+            setDepthMissing(true);
+          }}
+          reloadKey={state.status}
+        />
+      )}
 
       <YStack position="absolute" t={EDGE} l={EDGE} r={EDGE * 2 + LIDAR_W} gap="2.5" items="flex-start" pointerEvents="box-none">
         <XStack flexWrap="wrap" gap="2.5" pointerEvents="box-none">
           <ChipGroup
             label="Feed"
             value={feed}
-            onChange={setFeed}
+            onChange={switchFeed}
             options={[
               { value: "rgb", label: "RGB" },
               { value: "ir", label: "IR" },
+              { value: "map", label: "Map" },
             ]}
           />
           <ChipGroup
@@ -184,54 +238,90 @@ export default function Drive() {
               />
             </>
           ) : null}
-          <DepthSwitch
-            on={depth}
-            missing={depthMissing}
-            onChange={(on) => {
-              setDepth(on);
-              setDepthMissing(false);
-            }}
-            disabled={!rgb}
-          />
+          {isMap ? (
+            <>
+              <CameraSwitch on={showPip} onChange={setShowPip} />
+              <VslamTrackingControls
+                vslam={vslam}
+                onToggleRun={() => (vslam.running ? session.vslam.pause() : session.vslam.start())}
+                onReset={() => session.vslam.reset()}
+              />
+              <MapsManagerButton open={mapsOpen} disabled={!vslam.available} onPress={() => setMapsOpen((o) => !o)} />
+            </>
+          ) : (
+            <>
+              <DepthSwitch
+                on={depth}
+                missing={depthMissing}
+                onChange={(on) => {
+                  setDepth(on);
+                  setDepthMissing(false);
+                }}
+                disabled={!rgb}
+              />
+              <VslamBackgroundBadge vslam={vslam} onOpenMap={() => switchFeed("map")} />
+            </>
+          )}
         </XStack>
-        <OtherCamera current={session} />
+        {!isMap ? <OtherCamera current={session} /> : null}
+        {isMap && loopToast ? (
+          <XStack theme="dark" items="center" gap="2" px="3.5" py="2" rounded="xl" bg={GLASS} borderWidth={1} borderColor="ok-600">
+            <View w={8} h={8} rounded="full" bg="ok-400" />
+            <Text fontSize="xs" fontWeight="600" color="ok-200">
+              Loop closure detected — 3D pose graph optimized
+            </Text>
+          </XStack>
+        ) : null}
       </YStack>
 
-      <View position="absolute" t={EDGE} r={EDGE}>
+      <YStack position="absolute" t={EDGE} r={EDGE} gap="2.5" items="flex-end" pointerEvents="box-none">
         <LidarMini session={session} />
-      </View>
+        {isMap && showPip && !mapsOpen ? <VslamCameraPip session={session} /> : null}
+      </YStack>
+
+      {isMap && mapsOpen ? <SavedMapsDrawer session={session} onClose={() => setMapsOpen(false)} /> : null}
 
       {armMode ? (
-        <>
-          <ArmWheelsLeft arm={arm} disabled={blocked} />
-          <ArmWheelsRight arm={arm} disabled={blocked} />
-        </>
+        <ArmWheelsLeft arm={arm} disabled={blocked} />
       ) : (
-        <>
-          <Glass position="absolute" l={EDGE} b={EDGE} w={MOVE_CARD_W} px="4" pt="3" pb="4" gap="2" items="center" rounded="2xl" bg={GLASS_LIGHT}>
-            <XStack self="stretch" items="baseline" justify="space-between">
-              <PanelTitle>Move</PanelTitle>
-              {profile.driveStyle === "stream" ? (
-                <Text fontSize="xs" opacity={0.7}>
-                  sideways strafes
-                </Text>
-              ) : null}
-            </XStack>
-            <Joystick
-              width={188}
-              height={188}
-              knob={64}
-              axis="both"
-              label="Move joystick"
-              disabled={locked}
-              onMove={(x, y) => {
-                stick.current.x = x;
-                stick.current.y = y;
-              }}
-            />
-          </Glass>
+        <Glass position="absolute" l={EDGE} b={EDGE} w={MOVE_CARD_W} px="4" pt="3" pb="4" gap="2" items="center" rounded="2xl" bg={GLASS_LIGHT}>
+          <XStack self="stretch" items="baseline" justify="space-between">
+            <PanelTitle>Move</PanelTitle>
+            {profile.driveStyle === "stream" ? (
+              <Text fontSize="xs" opacity={0.7}>
+                sideways strafes
+              </Text>
+            ) : null}
+          </XStack>
+          <Joystick
+            width={188}
+            height={188}
+            knob={64}
+            axis="both"
+            label="Move joystick"
+            disabled={locked}
+            onMove={(x, y) => {
+              stick.current.x = x;
+              stick.current.y = y;
+            }}
+          />
+        </Glass>
+      )}
 
-          <Glass position="absolute" r={EDGE} b={EDGE} w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
+      <YStack
+        position="absolute"
+        r={EDGE}
+        b={EDGE}
+        flexDirection={armMode ? "row" : "column"}
+        gap="2.5"
+        items="flex-end"
+        pointerEvents="box-none"
+      >
+        {isMap && !mapsOpen ? <MapRecenterButton active={follow} onPress={() => setFollow(true)} /> : null}
+        {armMode ? (
+          <ArmWheelsRight arm={arm} disabled={blocked} />
+        ) : (
+          <Glass w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
             <PanelTitle>Turn</PanelTitle>
             <Joystick
               width={TURN_CARD_W - 32}
@@ -245,11 +335,12 @@ export default function Drive() {
               }}
             />
           </Glass>
-        </>
-      )}
+        )}
+      </YStack>
 
       <YStack position="absolute" b={EDGE} l={EDGE * 2 + (armMode ? ARM_LEFT_W : MOVE_CARD_W)} r={EDGE * 2 + (armMode ? ARM_RIGHT_W : TURN_CARD_W)} items="center" gap="2" pointerEvents="box-none">
-        <StatusStrip command={command} showSpeeds={!armMode} />
+        {isMap ? <VslamMetricsStrip vslam={vslam} /> : null}
+        <StatusStrip command={command} showSpeeds={!armMode} pose={isMap ? vslam.stats : undefined} />
         {profile.arm ? <ControlsSwitch value={controls} onChange={switchControls} body={profile.body} /> : null}
       </YStack>
     </View>
@@ -257,7 +348,7 @@ export default function Drive() {
 }
 
 // what the robot is doing: a mode driving it, a failing link, or the speeds it was sent
-function StatusStrip({ command, showSpeeds }: { command: Command; showSpeeds: boolean }) {
+function StatusStrip({ command, showSpeeds, pose }: { command: Command; showSpeeds: boolean; pose?: VslamStats }) {
   const session = useRobot();
   const { activeMode, linkOk, status } = useSessionState(session);
 
@@ -290,10 +381,18 @@ function StatusStrip({ command, showSpeeds }: { command: Command; showSpeeds: bo
   if (!showSpeeds) return null;
 
   return (
-    <XStack theme="dark" items="center" gap="3.5" h={40} px="3.5" rounded="lg" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
+    <XStack theme="dark" items="center" gap={pose ? "2.5" : "3.5"} h={40} px="3" rounded="lg" bg={GLASS} borderWidth={1} borderColor={GLASS_BORDER}>
       <Readout label="vx" value={command.vx.toFixed(2)} />
       <Readout label="vy" value={command.vy.toFixed(2)} />
       <Readout label="ωz" value={command.wz.toFixed(2)} />
+      {pose ? (
+        <>
+          <View w={1} h={14} bg="rgba(255,255,255,0.16)" />
+          <Readout label="x" value={`${pose.x.toFixed(2)}m`} />
+          <Readout label="y" value={`${pose.y.toFixed(2)}m`} />
+          <Readout label="yaw" value={`${Math.round((pose.yaw * 180) / Math.PI)}°`} />
+        </>
+      ) : null}
     </XStack>
   );
 }

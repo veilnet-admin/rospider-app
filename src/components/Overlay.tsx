@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Text, View, XStack, YStack, type YStackProps } from 'tamagui'
 
 import { PanelTitle } from './Panel'
@@ -65,6 +66,47 @@ export function ChipGroup<T extends string>({ options, value, onChange, label, d
           </View>
         )
       })}
+    </XStack>
+  )
+}
+
+type OverlaySwitchProps = {
+  label: string
+  on: boolean
+  onChange: (on: boolean) => void
+  disabled?: boolean
+  a11yLabel?: string
+  children?: ReactNode
+}
+
+// a glass toggle pill for the camera/map overlay (shared by Depth and Camera PiP)
+export function OverlaySwitch({ label, on, onChange, disabled, a11yLabel, children }: OverlaySwitchProps) {
+  return (
+    <XStack
+      theme="dark"
+      h={54}
+      items="center"
+      gap="2.5"
+      pl="2.5"
+      pr="3.5"
+      rounded="xl"
+      bg={GLASS}
+      borderWidth={1}
+      borderColor={on ? 'rgba(96,165,250,0.6)' : GLASS_BORDER}
+      opacity={disabled ? 0.5 : 1}
+      role="switch"
+      aria-checked={on}
+      aria-disabled={disabled}
+      aria-label={a11yLabel ?? label}
+      onPress={disabled ? undefined : () => onChange(!on)}
+    >
+      <XStack w={38} h={24} p={3} rounded="full" bg={on ? 'brand-600' : 'surface-700'} justify={on ? 'flex-end' : 'flex-start'}>
+        <View w={18} h={18} rounded="full" bg="white" />
+      </XStack>
+      <Text fontSize="sm" fontWeight="600">
+        {label}
+      </Text>
+      {children}
     </XStack>
   )
 }

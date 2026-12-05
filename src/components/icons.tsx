@@ -29,6 +29,33 @@ export function PlayIcon({ size = 16, color }: IconProps) {
   )
 }
 
+export function PauseIcon({ size = 16, color }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
+      <Rect x={6} y={5} width={4.2} height={14} rx={1.2} />
+      <Rect x={13.8} y={5} width={4.2} height={14} rx={1.2} />
+    </Svg>
+  )
+}
+
+export function ResetIcon({ size = 18, color }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M4.5 12 A7.5 7.5 0 1 1 6.7 17.3" />
+      <Path d="M4.5 6.5 V12 H10" />
+    </Svg>
+  )
+}
+
+export function MapsIcon({ size = 18, color }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M3 6.5 L9 4 L15 6.5 L21 4 V17.5 L15 20 L9 17.5 L3 20 Z" />
+      <Path d="M9 4 V17.5 M15 6.5 V20" />
+    </Svg>
+  )
+}
+
 export function SquareStopIcon({ size = 16, color }: IconProps) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24">

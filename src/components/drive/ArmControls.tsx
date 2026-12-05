@@ -66,7 +66,7 @@ export function ArmWheelsRight({ arm, disabled }: { arm: Arm; disabled: boolean 
   const gripLabel = arm.grip === null ? 'Grip' : closed ? 'Closed' : 'Open'
   const gripHint = arm.grip === null ? 'tap to close' : closed ? 'tap to open' : 'tap to grab'
   return (
-    <Glass position="absolute" r={16} b={16} flexDirection="row" gap={GAP} p={PAD} rounded="2xl" bg={GLASS_LIGHT} borderColor={ARM_BORDER}>
+    <Glass flexDirection="row" gap={GAP} p={PAD} rounded="2xl" bg={GLASS_LIGHT} borderColor={ARM_BORDER}>
       <Wheels arm={arm} keys={RIGHT} disabled={disabled} />
       <YStack w={SIDE_COLUMN_W} gap="2" pt="5" opacity={disabled ? 0.5 : 1}>
         <YStack

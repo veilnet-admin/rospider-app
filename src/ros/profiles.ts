@@ -21,6 +21,17 @@ export type ModeDef = {
   hint?: string
 }
 
+export type VslamProfile = {
+  rgbInfoTopic: string
+  depthInfoTopic: string
+  odomTopic: string
+  imuTopic: string
+  // valid depth range in metres (Aurora 930 filters 0.15 m – 4.0 m)
+  depthRangeM: { min: number; max: number }
+  // static transform from base_footprint to camera_link (x forward, y left, z up in m; rpy in rad)
+  cameraMount: { x: number; y: number; z: number; roll: number; pitch: number; yaw: number }
+}
+
 export type Profile = {
   type: RobotType
   label: string
@@ -37,6 +48,7 @@ export type Profile = {
   feeds: { rgb: string; ir: string; depth: string }
   // the camera's frame, so a scaled-down stream keeps its shape
   camera: { width: number; height: number }
+  vslam: VslamProfile
   scanTopic: string
   batteryTopic: string
   modes: ModeDef[]
@@ -80,6 +92,14 @@ export const PROFILES: Record<RobotType, Profile> = {
       depth: '/depth_cam/depth/image_raw',
     },
     camera: { width: 640, height: 400 },
+    vslam: {
+      rgbInfoTopic: '/depth_cam/rgb/camera_info',
+      depthInfoTopic: '/depth_cam/depth/camera_info',
+      odomTopic: '/odom',
+      imuTopic: '/imu',
+      depthRangeM: { min: 0.15, max: 4.0 },
+      cameraMount: { x: 0.09, y: 0, z: 0.14, roll: 0, pitch: 0, yaw: 0 },
+    },
     scanTopic: '/scan',
     batteryTopic: '/ros_robot_controller/battery',
     arm: true,
@@ -142,6 +162,15 @@ export const PROFILES: Record<RobotType, Profile> = {
       depth: '/depth_cam/depth0/image_raw',
     },
     camera: { width: 640, height: 400 },
+    vslam: {
+      rgbInfoTopic: '/depth_cam/rgb0/camera_info',
+      depthInfoTopic: '/depth_cam/depth0/camera_info',
+      odomTopic: '/odom',
+      imuTopic: '/imu',
+      depthRangeM: { min: 0.15, max: 4.0 },
+      // base_footprint -> base_link (0, 0, 0.028) + base_link -> camera_link0 (0.0574, 0.0001, 0.0919)
+      cameraMount: { x: 0.0574, y: 0.0001, z: 0.1199, roll: 0, pitch: 0, yaw: 0 },
+    },
     // its startup renames the LiDAR driver's /scan to /scan_raw
     scanTopic: '/scan_raw',
     batteryTopic: '/ros_robot_controller/battery',

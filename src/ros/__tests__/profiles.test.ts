@@ -39,6 +39,23 @@ describe('robot profiles', () => {
       expect(new Set(modes.map((m) => m.ns)).size).toBe(modes.length)
     }
   })
+
+  it('provides RGB-D camera info, odometry, IMU and mounting metadata for VSLAM on every type', () => {
+    for (const type of ROBOT_TYPES) {
+      const { vslam } = PROFILES[type]
+      expect(vslam.rgbInfoTopic).toMatch(/\/camera_info$/)
+      expect(vslam.depthInfoTopic).toMatch(/\/camera_info$/)
+      expect(vslam.odomTopic).toBe('/odom')
+      expect(vslam.imuTopic).toBe('/imu')
+      expect(vslam.depthRangeM.min).toBeGreaterThan(0)
+      expect(vslam.depthRangeM.max).toBeGreaterThan(vslam.depthRangeM.min)
+      expect(vslam.cameraMount.z).toBeGreaterThan(0)
+    }
+    expect(PROFILES['rosorin-mecanum'].vslam.rgbInfoTopic).toBe('/depth_cam/rgb0/camera_info')
+    expect(PROFILES['rosorin-mecanum'].vslam.depthInfoTopic).toBe('/depth_cam/depth0/camera_info')
+    expect(PROFILES.spider.vslam.rgbInfoTopic).toBe('/depth_cam/rgb/camera_info')
+    expect(PROFILES.spider.vslam.depthInfoTopic).toBe('/depth_cam/depth/camera_info')
+  })
 })
 
 // An unanswered bus-servo read hangs the motor driver until the robot is rebooted.
@@ -46,13 +63,14 @@ describe('source', () => {
   const files = (dir: string): string[] =>
     readdirSync(dir).flatMap((name) => {
       const path = join(dir, name)
-      if (statSync(path).isDirectory()) return name === '__tests__' ? [] : files(path)
-      return /\.tsx?$/.test(name) ? [path] : []
+      if (statSync(path).isDirectory()) return name === '__tests__' || name === 'build' || name === '.cxx' ? [] : files(path)
+      return /\.(tsx?|kt|cpp|hpp)$/.test(name) ? [path] : []
     })
 
   // rosbridge.ts names it once, to refuse it
-  it('never calls the bus-servo state service', () => {
-    const offenders = files(join(__dirname, '..', '..'))
+  it('never calls the bus-servo state service anywhere in src or native modules', () => {
+    const root = join(__dirname, '..', '..', '..')
+    const offenders = [...files(join(root, 'src')), ...files(join(root, 'modules'))]
       .filter((f) => !f.endsWith(join('ros', 'rosbridge.ts')))
       .filter((f) => readFileSync(f, 'utf8').includes('bus_servo/get_state'))
     expect(offenders).toEqual([])
