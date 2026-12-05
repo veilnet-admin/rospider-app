@@ -243,7 +243,6 @@ function DriveScreen({ session }: { session: RobotSession }) {
               <CameraSwitch on={showPip} onChange={setShowPip} />
               <VslamTrackingControls
                 vslam={vslam}
-                busy={vslam.busy}
                 onToggleRun={() => (vslam.running ? session.vslam.pause() : session.vslam.start())}
                 onReset={() => session.vslam.reset()}
               />
@@ -283,54 +282,53 @@ function DriveScreen({ session }: { session: RobotSession }) {
       {isMap && mapsOpen ? <SavedMapsDrawer session={session} onClose={() => setMapsOpen(false)} /> : null}
 
       {armMode ? (
-        <>
-          <ArmWheelsLeft arm={arm} disabled={blocked} />
-          <ArmWheelsRight arm={arm} disabled={blocked} />
-        </>
+        <ArmWheelsLeft arm={arm} disabled={blocked} />
       ) : (
-        <>
-          <Glass position="absolute" l={EDGE} b={EDGE} w={MOVE_CARD_W} px="4" pt="3" pb="4" gap="2" items="center" rounded="2xl" bg={GLASS_LIGHT}>
-            <XStack self="stretch" items="baseline" justify="space-between">
-              <PanelTitle>Move</PanelTitle>
-              {profile.driveStyle === "stream" ? (
-                <Text fontSize="xs" opacity={0.7}>
-                  sideways strafes
-                </Text>
-              ) : null}
-            </XStack>
+        <Glass position="absolute" l={EDGE} b={EDGE} w={MOVE_CARD_W} px="4" pt="3" pb="4" gap="2" items="center" rounded="2xl" bg={GLASS_LIGHT}>
+          <XStack self="stretch" items="baseline" justify="space-between">
+            <PanelTitle>Move</PanelTitle>
+            {profile.driveStyle === "stream" ? (
+              <Text fontSize="xs" opacity={0.7}>
+                sideways strafes
+              </Text>
+            ) : null}
+          </XStack>
+          <Joystick
+            width={188}
+            height={188}
+            knob={64}
+            axis="both"
+            label="Move joystick"
+            disabled={locked}
+            onMove={(x, y) => {
+              stick.current.x = x;
+              stick.current.y = y;
+            }}
+          />
+        </Glass>
+      )}
+
+      <YStack position="absolute" r={EDGE} b={EDGE} gap="2.5" items="flex-end" pointerEvents="box-none">
+        {isMap && !mapsOpen ? <MapRecenterButton active={follow} onPress={() => setFollow(true)} /> : null}
+        {armMode ? (
+          <ArmWheelsRight arm={arm} disabled={blocked} />
+        ) : (
+          <Glass w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
+            <PanelTitle>Turn</PanelTitle>
             <Joystick
-              width={188}
-              height={188}
+              width={TURN_CARD_W - 32}
+              height={88}
               knob={64}
-              axis="both"
-              label="Move joystick"
+              axis="x"
+              label="Turn control"
               disabled={locked}
-              onMove={(x, y) => {
-                stick.current.x = x;
-                stick.current.y = y;
+              onMove={(x) => {
+                stick.current.turn = x;
               }}
             />
           </Glass>
-
-          <YStack position="absolute" r={EDGE} b={EDGE} gap="2.5" items="flex-end" pointerEvents="box-none">
-            {isMap && !mapsOpen ? <MapRecenterButton active={follow} onPress={() => setFollow(true)} /> : null}
-            <Glass w={TURN_CARD_W} px="4" pt="3" pb="4" gap="2" rounded="2xl" bg={GLASS_LIGHT}>
-              <PanelTitle>Turn</PanelTitle>
-              <Joystick
-                width={TURN_CARD_W - 32}
-                height={88}
-                knob={64}
-                axis="x"
-                label="Turn control"
-                disabled={locked}
-                onMove={(x) => {
-                  stick.current.turn = x;
-                }}
-              />
-            </Glass>
-          </YStack>
-        </>
-      )}
+        )}
+      </YStack>
 
       <YStack position="absolute" b={EDGE} l={EDGE * 2 + (armMode ? ARM_LEFT_W : MOVE_CARD_W)} r={EDGE * 2 + (armMode ? ARM_RIGHT_W : TURN_CARD_W)} items="center" gap="2" pointerEvents="box-none">
         {isMap ? <VslamMetricsStrip vslam={vslam} /> : null}

@@ -3,7 +3,7 @@ import { Text, View, XStack, YStack } from 'tamagui'
 
 import { MapsIcon, PauseIcon, PlayIcon, ResetIcon, TargetIcon } from '@/components/icons'
 import { MjpegView } from '@/components/MjpegView'
-import { GLASS, GLASS_BORDER } from '@/components/Overlay'
+import { GLASS, GLASS_BORDER, OverlaySwitch } from '@/components/Overlay'
 import { Mono } from '@/components/Panel'
 import { useSessionState, useVslamState } from '@/ros/FleetProvider'
 import { SMALL_STREAM, type RobotSession } from '@/ros/session'
@@ -12,46 +12,20 @@ import { colorTokens } from '@/theme/palettes'
 
 // Toggle switch matching DepthSwitch, for showing/hiding the live RGB PiP over the 3D map.
 export function CameraSwitch({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
-  return (
-    <XStack
-      theme="dark"
-      h={54}
-      items="center"
-      gap="2.5"
-      pl="2.5"
-      pr="3.5"
-      rounded="xl"
-      bg={GLASS}
-      borderWidth={1}
-      borderColor={on ? 'rgba(96,165,250,0.6)' : GLASS_BORDER}
-      role="switch"
-      aria-checked={on}
-      aria-label="Camera picture-in-picture"
-      onPress={() => onChange(!on)}
-    >
-      <XStack w={38} h={24} p={3} rounded="full" bg={on ? 'brand-600' : 'surface-700'} justify={on ? 'flex-end' : 'flex-start'}>
-        <View w={18} h={18} rounded="full" bg="white" />
-      </XStack>
-      <Text fontSize="sm" fontWeight="600">
-        Camera
-      </Text>
-    </XStack>
-  )
+  return <OverlaySwitch label="Camera" on={on} onChange={onChange} a11yLabel="Camera picture-in-picture" />
 }
 
 // Compact icon-only tracking controls (status indicator + play/pause icon + reset icon with two-tap confirm).
 export function VslamTrackingControls({
   vslam,
-  busy = false,
   onToggleRun,
   onReset,
 }: {
   vslam: VslamState
-  busy?: boolean
   onToggleRun: () => void
   onReset: () => void
 }) {
-  const { stats, running, available } = vslam
+  const { stats, running, available, busy } = vslam
   const [confirmReset, setConfirmReset] = useState(false)
   const disabled = !available || busy
 
@@ -98,6 +72,8 @@ export function VslamTrackingControls({
         mr="1"
         rounded="full"
         bg={dotBg}
+        accessible
+        role="status"
         aria-label={`VSLAM status: ${stats.status}`}
       />
       <View
