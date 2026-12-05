@@ -4,9 +4,12 @@
 
 - `src/app/`: expo-router routes only (screens and `_layout.tsx` navigators).
 - `src/ros/`: rosbridge client (`rosbridge.ts`), robot profiles (`profiles.ts`), commands
-  (`commands.ts`), one robot's session (`session.ts`), the fleet (`fleet.ts`, `fleetStore.ts`,
-  `fleetStorage.ts`), the React glue (`FleetProvider.tsx`), the add checks (`probe.ts`) and
-  readings (`telemetry.ts`).
+  (`commands.ts`), one robot's session (`session.ts`), VSLAM session controller (`vslam.ts`),
+  the fleet (`fleet.ts`, `fleetStore.ts`, `fleetStorage.ts`), the React glue (`FleetProvider.tsx`),
+  the add checks (`probe.ts`) and readings (`telemetry.ts`).
+- `modules/vslam/`: local Android Expo native module (`rospider-vslam`) holding the C++17 RGB-D
+  VSLAM engine (`cpp/`), JNI bridge, dedicated OkHttp CBOR WebSocket client, saved maps / `.ply`
+  export, and OpenGL ES 3.0 top-down 3rd-person 3D map view.
 - `src/motion/`: pure input shaping (`shaping.ts`), and the arm's joints (`armJoints.ts`: its
   kinematics, the safe-pose check and the follower the thumbwheels drive).
 - `src/navigation.ts`: where the app goes (open, switch, back to the fleet).
@@ -47,6 +50,7 @@ differently: switching uninstalls the other and clears its saved robots.
 |---|---|---|
 | Connection | `src/ros/` but `profiles.ts` | `src/ros/__tests__/` |
 | Profiles | `src/ros/profiles.ts` | `src/ros/__tests__/profiles.test.ts` |
+| VSLAM | `modules/vslam/`, `src/ros/vslam.ts` | `modules/vslam/cpp/vslam_test.cpp`, `src/ros/__tests__/vslam.test.ts` |
 | Motion | `src/motion/`, `src/hooks/useArmJoints.ts`, `src/app/robot/[id]/drive.tsx` | `src/motion/__tests__/` |
 | Screens | `src/app/`, `src/components/`, `src/navigation.ts`, `src/hooks/usePalette.ts` | typecheck, on-device run |
 
