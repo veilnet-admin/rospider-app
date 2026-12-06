@@ -20,7 +20,7 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
 
   private val camLock = Any()
   @Volatile private var activeRobotId: String = ""
-  @Volatile private var robotChanged: Boolean = false
+  private var renderedRobotId: String = ""
 
   // Always top-down 3rd-person game camera (~55 deg above horizontal looking DOWN onto floor, Z up)
   private val topDownPitch = 0.96f
@@ -33,6 +33,7 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
   private var height = 1
   private var lastFrameNs = 0L
   private var lastSnapshotVersion = -1L
+  private var lastStaticVersion = -1L
   private var lastPollNs = 0L
 
   private var robotX = 0f
@@ -48,13 +49,16 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
   private var lineMvpLoc = 0
   private var lineColorLoc = 0
 
-  private val vbos = IntArray(6) // 0=grid, 1=pointPos, 2=pointCol, 3=traj, 4=loops, 5=frustum
+  // 0=grid, 1=staticPos, 2=staticCol, 3=activePos, 4=activeCol, 5=traj, 6=loops, 7=frustum
+  private val vbos = IntArray(8)
   private var gridVertCount = 0
-  private var pointCount = 0
+  private var staticPointCount = 0
+  private var activePointCount = 0
   private var trajCount = 0
   private var loopVertCount = 0
 
-  // Single reusable off-heap upload scratch buffer (grown only when needed, avoids GC Cleaner churn)
+  // Reusable off-heap upload scratch buffer capped at 4 MB for fast active submap updates;
+  // larger rare static uploads use a transient direct buffer so tens of MB are not pinned idle.
   private var scratchByteBuf: ByteBuffer = ByteBuffer.allocateDirect(65536).order(ByteOrder.nativeOrder())
 
   private val frustumFloats = FloatArray(16 * 3)
@@ -66,9 +70,7 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
   private val mvpMatrix = FloatArray(16)
 
   fun setRobotId(id: String) {
-    if (activeRobotId == id) return
     activeRobotId = id
-    robotChanged = true
   }
 
   fun setFollow(on: Boolean) {
@@ -112,8 +114,11 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
 
     GLES30.glGenBuffers(vbos.size, vbos, 0)
     uploadGridVbo()
+    renderedRobotId = ""
     lastSnapshotVersion = -1L
-    pointCount = 0
+    lastStaticVersion = -1L
+    staticPointCount = 0
+    activePointCount = 0
     trajCount = 0
     loopVertCount = 0
     lastFrameNs = System.nanoTime()
@@ -132,19 +137,28 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
     val dt = if (lastFrameNs > 0L) min(0.1f, (now - lastFrameNs) * 1e-9f) else 0.016f
     lastFrameNs = now
 
-    if (robotChanged) {
-      robotChanged = false
+    val id = activeRobotId
+    if (id != renderedRobotId) {
+      renderedRobotId = id
       lastSnapshotVersion = -1L
-      pointCount = 0
+      lastStaticVersion = -1L
+      staticPointCount = 0
+      activePointCount = 0
       trajCount = 0
       loopVertCount = 0
+      clearVbo(vbos[1], GLES30.GL_STATIC_DRAW)
+      clearVbo(vbos[2], GLES30.GL_STATIC_DRAW)
+      clearVbo(vbos[3], GLES30.GL_DYNAMIC_DRAW)
+      clearVbo(vbos[4], GLES30.GL_DYNAMIC_DRAW)
+      clearVbo(vbos[5], GLES30.GL_DYNAMIC_DRAW)
+      clearVbo(vbos[6], GLES30.GL_DYNAMIC_DRAW)
       robotX = 0f; robotY = 0f; robotZ = 0.12f; robotYaw = 0f
       synchronized(camLock) {
         camTargetX = 0f; camTargetY = 0f; camYaw = 0f
       }
     }
 
-    pollNativeData(now)
+    pollNativeData(now, id)
 
     val ex: Float
     val ey: Float
@@ -177,35 +191,41 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
     // 1. Floor 1 m grid
     drawLinesVbo(vbos[0], gridVertCount, GLES30.GL_LINES, 1f, 1f, 1f, 0.08f, 1.5f)
 
-    // 2. Colored 3D Voxel Point Cloud (GPU VBOs)
-    if (pointCount > 0 && pointProgram != 0) {
+    // 2. Colored 3D Voxel Point Cloud (static sealed submaps + live active submap GPU VBOs)
+    if ((staticPointCount > 0 || activePointCount > 0) && pointProgram != 0) {
       GLES30.glUseProgram(pointProgram)
       GLES30.glUniformMatrix4fv(pointMvpLoc, 1, false, mvpMatrix, 0)
       GLES30.glUniform1f(pointScaleLoc, height * 0.036f)
-      GLES30.glEnableVertexAttribArray(0)
-      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbos[1])
-      GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, 0)
-      GLES30.glEnableVertexAttribArray(1)
-      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbos[2])
-      GLES30.glVertexAttribPointer(1, 4, GLES30.GL_UNSIGNED_BYTE, true, 0, 0)
-      GLES30.glDrawArrays(GLES30.GL_POINTS, 0, pointCount)
-      GLES30.glDisableVertexAttribArray(0)
-      GLES30.glDisableVertexAttribArray(1)
-      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+      if (staticPointCount > 0) drawPointsVbo(vbos[1], vbos[2], staticPointCount)
+      if (activePointCount > 0) drawPointsVbo(vbos[3], vbos[4], activePointCount)
     }
 
     // 3. Trajectory polyline (#3b8ef5)
     if (trajCount >= 2) {
-      drawLinesVbo(vbos[3], trajCount, GLES30.GL_LINE_STRIP, 0.231f, 0.557f, 0.961f, 0.95f, 3.0f)
+      drawLinesVbo(vbos[5], trajCount, GLES30.GL_LINE_STRIP, 0.231f, 0.557f, 0.961f, 0.95f, 3.0f)
     }
 
     // 4. Loop closure edges (#34d399)
     if (loopVertCount >= 2) {
-      drawLinesVbo(vbos[4], loopVertCount, GLES30.GL_LINES, 0.204f, 0.827f, 0.600f, 0.9f, 3.0f)
+      drawLinesVbo(vbos[6], loopVertCount, GLES30.GL_LINES, 0.204f, 0.827f, 0.600f, 0.9f, 3.0f)
     }
 
     // 5. Robot frustum marker
     drawRobotFrustum()
+  }
+
+  private fun drawPointsVbo(posVbo: Int, colVbo: Int, count: Int) {
+    if (count <= 0 || posVbo == 0 || colVbo == 0) return
+    GLES30.glEnableVertexAttribArray(0)
+    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, posVbo)
+    GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, 0)
+    GLES30.glEnableVertexAttribArray(1)
+    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, colVbo)
+    GLES30.glVertexAttribPointer(1, 4, GLES30.GL_UNSIGNED_BYTE, true, 0, 0)
+    GLES30.glDrawArrays(GLES30.GL_POINTS, 0, count)
+    GLES30.glDisableVertexAttribArray(0)
+    GLES30.glDisableVertexAttribArray(1)
+    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
   }
 
   private fun drawLinesVbo(vboId: Int, count: Int, mode: Int, r: Float, g: Float, b: Float, a: Float, lineWidth: Float) {
@@ -222,32 +242,58 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
     GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
   }
 
-  private fun uploadSliceToVbo(vboId: Int, raw: ByteArray, offset: Int, byteCount: Int, usage: Int) {
-    if (byteCount <= 0 || vboId == 0) return
-    if (scratchByteBuf.capacity() < byteCount) {
-      scratchByteBuf = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder())
-    }
-    scratchByteBuf.clear()
-    scratchByteBuf.put(raw, offset, byteCount)
-    scratchByteBuf.flip()
+  private fun clearVbo(vboId: Int, usage: Int) {
+    if (vboId == 0) return
     GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
-    GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, byteCount, scratchByteBuf, usage)
+    GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, 0, null, usage)
     GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
   }
 
-  private fun pollNativeData(nowNs: Long) {
+  private fun ensureScratchCapacity(bytes: Int) {
+    if (scratchByteBuf.capacity() < bytes) {
+      scratchByteBuf = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder())
+    }
+  }
+
+  private fun uploadSliceToVbo(vboId: Int, raw: ByteArray, offset: Int, byteCount: Int, usage: Int) {
+    if (byteCount <= 0 || vboId == 0) return
+    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
+    if (byteCount <= MAX_REUSED_SCRATCH_BYTES) {
+      ensureScratchCapacity(byteCount)
+      scratchByteBuf.clear()
+      scratchByteBuf.put(raw, offset, byteCount)
+      scratchByteBuf.flip()
+      GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, byteCount, scratchByteBuf, usage)
+    } else {
+      // Allocate GPU storage once and stream in bounded <= 4 MB chunks so large static clouds never
+      // allocate transient multi-MB DirectByteBuffers.
+      ensureScratchCapacity(MAX_REUSED_SCRATCH_BYTES)
+      GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, byteCount, null, usage)
+      var written = 0
+      while (written < byteCount) {
+        val chunk = min(MAX_REUSED_SCRATCH_BYTES, byteCount - written)
+        scratchByteBuf.clear()
+        scratchByteBuf.put(raw, offset + written, chunk)
+        scratchByteBuf.flip()
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, written, chunk, scratchByteBuf)
+        written += chunk
+      }
+    }
+    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+  }
+
+  private fun pollNativeData(nowNs: Long, id: String) {
     if (nowNs - lastPollNs < 66_000_000L) return
     lastPollNs = nowNs
 
-    val id = activeRobotId
     if (id.isEmpty()) return
     val session = VslamSessionManager.get(id) ?: return
 
-    val raw = session.getRenderSnapshot(lastSnapshotVersion)
+    val raw = session.getRenderSnapshot(lastSnapshotVersion, lastStaticVersion)
     if (raw == null) {
       // Snapshot unchanged: update live pose cheaply from lock-free stats
       val stats = session.getStats()
-      if (stats.size >= 11) {
+      if (stats.size >= 11 && stats[7].isFinite() && stats[8].isFinite() && stats[9].isFinite() && stats[10].isFinite()) {
         robotX = stats[7]
         robotY = stats[8]
         robotZ = stats[9]
@@ -256,48 +302,87 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
       return
     }
 
+    val headerBytes = 8 + 8 + 4 + 4 + 4 + 4 + 4 + 48
+    if (raw.size < headerBytes) return
     val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-    if (raw.size < 8 + 4 + 4 + 4 + 48) return
 
     val ver = bb.long
-    val numPts = bb.int
+    val staticVer = bb.long
+    val hasStatic = bb.int != 0
+    val numStaticPts = bb.int
+    val numActivePts = bb.int
     val numTraj = bb.int
     val numLoopVerts = bb.int
 
     val r00 = bb.float; bb.float; bb.float
     val r10 = bb.float; bb.float; bb.float
     bb.float; bb.float; bb.float
-    robotX = bb.float
-    robotY = bb.float
-    robotZ = bb.float
-    robotYaw = atan2(r10, r00)
+    val rx = bb.float
+    val ry = bb.float
+    val rz = bb.float
+    val rYaw = atan2(r10, r00)
 
-    val posBytes = numPts * 3 * 4
-    val colBytes = numPts * 4
-    val trajBytes = numTraj * 3 * 4
-    val loopBytes = numLoopVerts * 3 * 4
-    if (numPts < 0 || numTraj < 0 || numLoopVerts < 0 ||
-      bb.remaining() < posBytes + colBytes + trajBytes + loopBytes) {
-      return
+    if (numStaticPts < 0 || numActivePts < 0 || numTraj < 0 || numLoopVerts < 0) return
+    val staticPosBytesL = if (hasStatic) numStaticPts.toLong() * 12L else 0L
+    val staticColBytesL = if (hasStatic) numStaticPts.toLong() * 4L else 0L
+    val activePosBytesL = numActivePts.toLong() * 12L
+    val activeColBytesL = numActivePts.toLong() * 4L
+    val trajBytesL = numTraj.toLong() * 12L
+    val loopBytesL = numLoopVerts.toLong() * 12L
+    val neededBytes = staticPosBytesL + staticColBytesL + activePosBytesL + activeColBytesL + trajBytesL + loopBytesL
+    if (neededBytes > bb.remaining().toLong()) return
+
+    if (rx.isFinite() && ry.isFinite() && rz.isFinite() && rYaw.isFinite()) {
+      robotX = rx
+      robotY = ry
+      robotZ = rz
+      robotYaw = rYaw
     }
 
     var cursor = bb.position()
-    if (numPts > 0) {
-      uploadSliceToVbo(vbos[1], raw, cursor, posBytes, GLES30.GL_DYNAMIC_DRAW)
-      cursor += posBytes
-      uploadSliceToVbo(vbos[2], raw, cursor, colBytes, GLES30.GL_DYNAMIC_DRAW)
-      cursor += colBytes
+    if (hasStatic) {
+      val staticPosBytes = staticPosBytesL.toInt()
+      val staticColBytes = staticColBytesL.toInt()
+      if (numStaticPts > 0) {
+        uploadSliceToVbo(vbos[1], raw, cursor, staticPosBytes, GLES30.GL_STATIC_DRAW)
+        cursor += staticPosBytes
+        uploadSliceToVbo(vbos[2], raw, cursor, staticColBytes, GLES30.GL_STATIC_DRAW)
+        cursor += staticColBytes
+      } else if (staticPointCount > 0) {
+        clearVbo(vbos[1], GLES30.GL_STATIC_DRAW)
+        clearVbo(vbos[2], GLES30.GL_STATIC_DRAW)
+      }
+      staticPointCount = numStaticPts
+      lastStaticVersion = staticVer
     }
-    pointCount = numPts
 
+    val activePosBytes = activePosBytesL.toInt()
+    val activeColBytes = activeColBytesL.toInt()
+    if (numActivePts > 0) {
+      uploadSliceToVbo(vbos[3], raw, cursor, activePosBytes, GLES30.GL_DYNAMIC_DRAW)
+      cursor += activePosBytes
+      uploadSliceToVbo(vbos[4], raw, cursor, activeColBytes, GLES30.GL_DYNAMIC_DRAW)
+      cursor += activeColBytes
+    } else if (activePointCount > 0) {
+      clearVbo(vbos[3], GLES30.GL_DYNAMIC_DRAW)
+      clearVbo(vbos[4], GLES30.GL_DYNAMIC_DRAW)
+    }
+    activePointCount = numActivePts
+
+    val trajBytes = trajBytesL.toInt()
     if (numTraj > 0) {
-      uploadSliceToVbo(vbos[3], raw, cursor, trajBytes, GLES30.GL_DYNAMIC_DRAW)
+      uploadSliceToVbo(vbos[5], raw, cursor, trajBytes, GLES30.GL_DYNAMIC_DRAW)
       cursor += trajBytes
+    } else if (trajCount > 0) {
+      clearVbo(vbos[5], GLES30.GL_DYNAMIC_DRAW)
     }
     trajCount = numTraj
 
+    val loopBytes = loopBytesL.toInt()
     if (numLoopVerts > 0) {
-      uploadSliceToVbo(vbos[4], raw, cursor, loopBytes, GLES30.GL_DYNAMIC_DRAW)
+      uploadSliceToVbo(vbos[6], raw, cursor, loopBytes, GLES30.GL_DYNAMIC_DRAW)
+    } else if (loopVertCount > 0) {
+      clearVbo(vbos[6], GLES30.GL_DYNAMIC_DRAW)
     }
     loopVertCount = numLoopVerts
 
@@ -335,10 +420,10 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
     frustumBuffer.put(frustumFloats)
     frustumBuffer.position(0)
 
-    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbos[5])
+    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbos[7])
     GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, frustumFloats.size * 4, frustumBuffer, GLES30.GL_STREAM_DRAW)
     GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
-    drawLinesVbo(vbos[5], 16, GLES30.GL_LINES, 0.376f, 0.647f, 0.980f, 0.95f, 3.0f)
+    drawLinesVbo(vbos[7], 16, GLES30.GL_LINES, 0.376f, 0.647f, 0.980f, 0.95f, 3.0f)
   }
 
   private fun uploadGridVbo() {
@@ -402,6 +487,7 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
   }
 
   companion object {
+    private const val MAX_REUSED_SCRATCH_BYTES = 4 * 1024 * 1024
     private const val POINT_VS = """#version 300 es
       layout(location = 0) in vec3 aPos;
       layout(location = 1) in vec4 aColor;

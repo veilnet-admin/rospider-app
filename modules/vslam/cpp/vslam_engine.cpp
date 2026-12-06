@@ -27,7 +27,7 @@ const T* findNearestSample(const std::deque<T>& buf, double stampSec, double max
 
 }  // namespace
 
-VslamEngine::VslamEngine() : backend_(0.025f, 400000) {}
+VslamEngine::VslamEngine() : backend_(0.025f, MapBackend::kDefaultMaxVoxels) {}
 
 void VslamEngine::publishStatsLocked() {
   VslamStats s;
@@ -106,6 +106,7 @@ void VslamEngine::pause() {
 void VslamEngine::reset() {
   std::lock_guard<std::mutex> lock(mutex_);
   backend_.reset();
+  backend_.setVoxelConfig(cfg_.voxelSizeM, static_cast<size_t>(std::max(1000, cfg_.maxVoxels)));
   rgbQueue_.clear();
   depthQueue_.clear();
   odomBuffer_.clear();
@@ -396,6 +397,16 @@ bool VslamEngine::getRenderSnapshotIfChanged(uint64_t lastVersion, RenderSnapsho
   std::lock_guard<std::mutex> lock(mutex_);
   if (backend_.mapVersion() == lastVersion) return false;
   backend_.extractRenderSnapshot(out, 2);
+  return true;
+}
+
+bool VslamEngine::getIncrementalRenderSnapshotIfChanged(
+    uint64_t lastVersion, uint64_t lastStaticVersion, RenderSnapshot& out) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (backend_.mapVersion() == lastVersion && backend_.staticMapVersion() == lastStaticVersion) {
+    return false;
+  }
+  backend_.extractIncrementalRenderSnapshot(lastStaticVersion, out, 2);
   return true;
 }
 

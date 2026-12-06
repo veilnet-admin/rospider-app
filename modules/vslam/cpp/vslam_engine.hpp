@@ -22,7 +22,7 @@ struct VslamConfig {
   float minDepthM = 0.15f;
   float maxDepthM = 4.0f;
   float voxelSizeM = 0.025f;
-  int maxVoxels = 400000;
+  int maxVoxels = static_cast<int>(MapBackend::kDefaultMaxVoxels);
   float camX = 0.0574f, camY = 0.0001f, camZ = 0.1199f;
   float camRoll = 0.0f, camPitch = 0.0f, camYaw = 0.0f;
   Intrinsics defaultIntrinsics{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
@@ -61,6 +61,8 @@ class VslamEngine {
   // Lock-free against heavy tracking/disk I/O (reads cached stats under micro-mutex).
   VslamStats getStats() const;
   bool getRenderSnapshotIfChanged(uint64_t lastVersion, RenderSnapshot& out) const;
+  bool getIncrementalRenderSnapshotIfChanged(
+      uint64_t lastVersion, uint64_t lastStaticVersion, RenderSnapshot& out) const;
   void getRenderSnapshot(RenderSnapshot& out) const;
 
   bool saveMap(const std::string& path) const;

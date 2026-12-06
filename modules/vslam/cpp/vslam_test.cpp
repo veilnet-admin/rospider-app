@@ -477,6 +477,354 @@ void testEngineEndToEndAndResumeAfterLoad() {
   std::printf("[PASS] testEngineEndToEndAndResumeAfterLoad\n");
 }
 
+void testSubmapNoisePruningAndDeduplication() {
+  MapBackend backend(0.025f, 400000);
+  SE3 T_bc = SE3::opticalToBaseLink(0.0574f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f);
+  backend.setCameraExtrinsic(T_bc);
+
+  Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
+  std::vector<uint8_t> bgrA, dA, bgrB, dB;
+  SE3 poseA = SE3::identity();
+  SE3 poseB{rotationFromRPY(0, 0, 0.55f), Vec3f{0.0f, 0.0f, 0.0f}};
+  renderSyntheticRgbd(poseA * T_bc, fullK, bgrA, dA);
+  renderSyntheticRgbd(poseB * T_bc, fullK, bgrB, dB);
+
+  RgbdFrame fA, fB;
+  CHECK(buildRgbdFrame(1.0, bgrA.data(), 640 * 3, 640, 400, true, dA.data(), 640 * 2, fullK, 0.15f, 4.0f, fA));
+  CHECK(buildRgbdFrame(1.1, bgrB.data(), 640 * 3, 640, 400, true, dB.data(), 640 * 2, fullK, 0.15f, 4.0f, fB));
+
+  // Keyframe 0 opens submap 0; fuse fA twice (weight>=2) and fB once (adds weight==1 speckles + some close multi-pixel voxels)
+  backend.addKeyframe(1.0, poseA, SE3::identity(), {});
+  backend.fuseFrame(fA, poseA * T_bc);
+  backend.fuseFrame(fA, poseA * T_bc);
+  size_t solidCount = backend.totalVoxels();
+  CHECK(solidCount > 500);
+
+  backend.fuseFrame(fB, poseB * T_bc);
+  size_t withNoiseCount = backend.totalVoxels();
+  RenderSnapshot snapBeforeSeal;
+  backend.extractRenderSnapshot(snapBeforeSeal, 2);
+  // Note: keyframes_.size()==1 uses effectiveMinWeight=1, so add kf 1 first to inspect true weight>=2 count
+  SE3 cur = poseA;
+  SE3 step0{rotationFromRPY(0, 0, 0.01f), Vec3f{0.02f, 0.0f, 0.0f}};
+  cur = cur * step0;
+  backend.addKeyframe(1.1, cur, step0, {});
+  backend.extractRenderSnapshot(snapBeforeSeal, 2);
+  size_t expectedSolidAfterNoise = static_cast<size_t>(snapBeforeSeal.numVoxels);
+  CHECK(withNoiseCount > expectedSolidAfterNoise + 50);
+
+  // Add keyframes 2..11 (must NOT seal submap 0 at keyframe 6; submap window is 12)
+  uint64_t svBeforeKf12 = backend.staticMapVersion();
+  for (int i = 2; i <= 11; ++i) {
+    SE3 step{rotationFromRPY(0, 0, 0.01f), Vec3f{0.02f, 0.0f, 0.0f}};
+    cur = cur * step;
+    backend.addKeyframe(1.0 + i * 0.1, cur, step, {});
+  }
+  CHECK(backend.staticMapVersion() == svBeforeKf12);
+  CHECK(backend.totalVoxels() == withNoiseCount);
+
+  // Keyframe 12 seals submap 0 and opens submap 1
+  {
+    SE3 step{rotationFromRPY(0, 0, 0.01f), Vec3f{0.02f, 0.0f, 0.0f}};
+    cur = cur * step;
+    backend.addKeyframe(2.2, cur, step, {});
+  }
+  CHECK(backend.staticMapVersion() > svBeforeKf12);
+
+  // Sealing submap 0 must drop every weight==1 speckle while preserving all weight>=2 voxels
+  size_t afterSeal0 = backend.totalVoxels();
+  CHECK(afterSeal0 == expectedSolidAfterNoise);
+
+  // Re-observe the exact same scene fA in submap 1, then seal submap 1 (keyframes 13..24)
+  backend.fuseFrame(fA, poseA * T_bc);
+  backend.fuseFrame(fA, poseA * T_bc);
+  size_t beforeSeal1 = backend.totalVoxels();
+  CHECK(beforeSeal1 > afterSeal0 + 500);
+
+  for (int i = 13; i <= 24; ++i) {
+    SE3 step{rotationFromRPY(0, 0, 0.01f), Vec3f{0.02f, 0.0f, 0.0f}};
+    cur = cur * step;
+    backend.addKeyframe(1.0 + i * 0.1, cur, step, {});
+  }
+
+  // Cross-submap deduplication must eliminate repeated voxels of the same surface
+  size_t afterSeal1 = backend.totalVoxels();
+  std::printf("[INFO] Submap prune+dedup: solid=%zu withNoise=%zu afterSeal0=%zu beforeSeal1=%zu afterSeal1=%zu\n",
+              solidCount, withNoiseCount, afterSeal0, beforeSeal1, afterSeal1);
+  CHECK(afterSeal1 < afterSeal0 + solidCount / 10);
+  std::printf("[PASS] testSubmapNoisePruningAndDeduplication\n");
+}
+
+void testDefaultCapAndAutoCompaction() {
+  // Default budget is 2,000,000 voxels at 2.5 cm resolution
+  VslamConfig defaultCfg;
+  CHECK(std::abs(defaultCfg.voxelSizeM - 0.025f) < 1e-6f);
+  CHECK(defaultCfg.maxVoxels == 2000000);
+  MapBackend defaultBackend;
+  CHECK(std::abs(defaultBackend.voxelSizeM() - 0.025f) < 1e-6f);
+  CHECK(defaultBackend.maxVoxels() == 2000000);
+
+  // Small budget forces compaction when moving from region A (x~0..2.4m) to new region B (x~5..7.4m)
+  MapBackend backend(0.025f, 5000);
+  SE3 T_bc = SE3::opticalToBaseLink(0.0574f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f);
+  backend.setCameraExtrinsic(T_bc);
+
+  Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
+  std::vector<uint8_t> bgrA, dA;
+  renderSyntheticRgbd(T_bc, fullK, bgrA, dA);
+  RgbdFrame fA;
+  CHECK(buildRgbdFrame(1.0, bgrA.data(), 640 * 3, 640, 400, true, dA.data(), 640 * 2, fullK, 0.15f, 4.0f, fA));
+
+  // Region A at origin
+  backend.addKeyframe(1.0, SE3::identity(), SE3::identity(), {});
+  backend.fuseFrame(fA, T_bc);
+  backend.fuseFrame(fA, T_bc);
+  CHECK(backend.totalVoxels() <= 5000);
+
+  // Move to a brand-new region B at x = 6.0m (same synthetic frame fused in world frame at x+6m)
+  SE3 poseB{Mat3f::identity(), Vec3f{6.0f, 0.0f, 0.0f}};
+  backend.addKeyframe(2.0, poseB, poseB, {});
+  backend.fuseFrame(fA, poseB * T_bc);
+  backend.fuseFrame(fA, poseB * T_bc);
+
+  // Budget must stay respected, voxel size stepped up, and BOTH region A and new region B must be present
+  CHECK(backend.totalVoxels() <= 5000);
+  CHECK(backend.voxelSizeM() > 0.025f);
+  RenderSnapshot snap;
+  backend.extractRenderSnapshot(snap, 2);
+  int countA = 0, countB = 0;
+  for (int i = 0; i < snap.numVoxels; ++i) {
+    float x = snap.positions[static_cast<size_t>(i) * 3 + 0];
+    if (x < 3.0f) ++countA;
+    if (x > 5.5f) ++countB;
+  }
+  std::printf("[INFO] Auto-compaction under 5k cap: voxelSize=%.3fm total=%zu render=%d regionA=%d regionB=%d\n",
+              backend.voxelSizeM(), backend.totalVoxels(), snap.numVoxels, countA, countB);
+  CHECK(countA > 200);
+  CHECK(countB > 200);
+
+  // Save/load round-trip preserves compacted map and voxel size cleanly
+  auto tmpFile = (std::filesystem::temp_directory_path() / "vslam_compact_test.rsvm").string();
+  CHECK(backend.saveMapBinary(tmpFile));
+  MapBackend loaded(0.025f, 2000000);
+  CHECK(loaded.loadMapBinary(tmpFile));
+  CHECK(loaded.totalVoxels() == backend.totalVoxels());
+  CHECK(std::abs(loaded.voxelSizeM() - backend.voxelSizeM()) < 1e-5f);
+  std::filesystem::remove(tmpFile);
+
+  // Reset restores initial 2.5 cm resolution
+  backend.reset();
+  CHECK(std::abs(backend.voxelSizeM() - 0.025f) < 1e-6f);
+  CHECK(backend.totalVoxels() == 0);
+
+  // Stage 1 multi-submap compaction (dedup after loop closure shifts submaps into overlap):
+  // must stay at 0.025m AND bump staticVersion when sealed submap voxels are removed
+  {
+    MapBackend stage1(0.025f, 14000);
+    stage1.setCameraExtrinsic(T_bc);
+    stage1.addKeyframe(0.0, SE3::identity(), SE3::identity(), {});
+    stage1.fuseFrame(fA, T_bc);
+    stage1.fuseFrame(fA, T_bc);
+    // Shift submap 1 far away initially so sealing doesn't dedup against submap 0
+    SE3 farPose{Mat3f::identity(), Vec3f{10.0f, 0.0f, 0.0f}};
+    for (int i = 1; i <= 12; ++i) {
+      SE3 p = (i == 12) ? farPose : SE3::identity();
+      stage1.addKeyframe(static_cast<double>(i), p, SE3::identity(), {});
+    }
+    stage1.fuseFrame(fA, farPose * T_bc);
+    stage1.fuseFrame(fA, farPose * T_bc);
+    // Seal submap 1 into sealed set while still far away (no dedup yet)
+    for (int i = 13; i <= 24; ++i) {
+      stage1.addKeyframe(static_cast<double>(i), farPose, SE3::identity(), {});
+    }
+    size_t twoSealedVoxels = stage1.totalVoxels();
+    CHECK(twoSealedVoxels > 11000 && twoSealedVoxels < 14000);
+
+    // Pull submap 1 back onto submap 0 via loop closure so the two sealed submaps now overlap
+    stage1.addLoopEdge(0, 12, SE3::identity());
+    stage1.optimizePoseGraph(15);
+    uint64_t svBeforeStage1 = stage1.staticMapVersion();
+
+    // Fuse into active submap 2 at x=20m until total crosses 14000 -> triggers Stage 1 dedup early return
+    SE3 activePose{Mat3f::identity(), Vec3f{20.0f, 0.0f, 0.0f}};
+    stage1.fuseFrame(fA, activePose * T_bc);
+    CHECK(stage1.voxelSizeM() <= 0.0251f);
+    CHECK(stage1.totalVoxels() <= 14000);
+    CHECK(stage1.staticMapVersion() > svBeforeStage1);
+  }
+
+  // Stage 3 fallback at max voxel size (0.50m) must restore headroom without livelock
+  {
+    MapBackend tiny(0.50f, 1000);
+    tiny.setCameraExtrinsic(T_bc);
+    tiny.addKeyframe(0.0, SE3::identity(), SE3::identity(), {});
+    for (int s = 0; s < 35; ++s) {
+      SE3 p{Mat3f::identity(), Vec3f{static_cast<float>(s) * 4.0f, 0.0f, 0.0f}};
+      if (s > 0 && s % 12 == 0) tiny.addKeyframe(static_cast<double>(s), p, SE3::identity(), {});
+      tiny.fuseFrame(fA, p * T_bc);
+      tiny.fuseFrame(fA, p * T_bc);
+    }
+    CHECK(tiny.totalVoxels() <= 1000);
+    CHECK(tiny.totalVoxels() > 300);
+    // Verify the newest far region was actually recorded (no livelock)
+    RenderSnapshot snapFar;
+    tiny.extractRenderSnapshot(snapFar, 2);
+    float maxX = -1e9f;
+    for (int i = 0; i < snapFar.numVoxels; ++i) {
+      maxX = std::max(maxX, snapFar.positions[static_cast<size_t>(i) * 3 + 0]);
+    }
+    CHECK(maxX > 100.0f);
+  }
+
+  std::printf("[PASS] testDefaultCapAndAutoCompaction\n");
+}
+
+void testIncrementalStaticActiveSnapshots() {
+  MapBackend backend(0.025f, 5000);
+  SE3 T_bc = SE3::opticalToBaseLink(0.0574f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f);
+  backend.setCameraExtrinsic(T_bc);
+
+  Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
+  std::vector<uint8_t> bgrA, dA;
+  renderSyntheticRgbd(T_bc, fullK, bgrA, dA);
+  RgbdFrame fA;
+  CHECK(buildRgbdFrame(1.0, bgrA.data(), 640 * 3, 640, 400, true, dA.data(), 640 * 2, fullK, 0.15f, 4.0f, fA));
+
+  // Initial keyframe + fusion inside submap 0 must NOT bump staticVersion during normal fuseFrame
+  backend.addKeyframe(1.0, SE3::identity(), SE3::identity(), {});
+  uint64_t sVer0 = backend.staticMapVersion();
+  backend.fuseFrame(fA, T_bc);
+  // Compaction ran under 5k cap here only if fA > 5000; test normal non-compacting fuse with a larger cap
+  MapBackend smooth(0.025f, 200000);
+  smooth.setCameraExtrinsic(T_bc);
+  smooth.addKeyframe(1.0, SE3::identity(), SE3::identity(), {});
+  uint64_t svInit = smooth.staticMapVersion();
+  uint64_t vInit = smooth.mapVersion();
+  smooth.fuseFrame(fA, T_bc);
+  smooth.fuseFrame(fA, T_bc);
+  CHECK(smooth.mapVersion() > vInit);
+  CHECK(smooth.staticMapVersion() == svInit);
+
+  // First incremental snapshot sees staticVersion changed from 0 -> svInit (0 static points, all points active)
+  RenderSnapshot inc1;
+  smooth.extractIncrementalRenderSnapshot(0, inc1, 2);
+  CHECK(inc1.hasStaticData);
+  CHECK(inc1.numStaticVoxels == 0);
+  CHECK(inc1.numVoxels > 500);
+
+  // Subsequent normal fuseFrame keeps staticVersion unchanged -> hasStaticData == false
+  smooth.fuseFrame(fA, T_bc);
+  RenderSnapshot inc2;
+  smooth.extractIncrementalRenderSnapshot(inc1.staticVersion, inc2, 2);
+  CHECK(!inc2.hasStaticData);
+  CHECK(inc2.staticPositions.empty());
+  CHECK(inc2.numStaticVoxels == 0);
+  CHECK(inc2.numVoxels > 500);
+
+  // Sealing submap 0 at keyframe 12 MUST bump staticVersion and move submap 0 points into static cloud
+  SE3 cur = SE3::identity();
+  for (int i = 1; i <= 12; ++i) {
+    SE3 step{rotationFromRPY(0, 0, 0.02f), Vec3f{0.05f, 0.0f, 0.0f}};
+    cur = cur * step;
+    smooth.addKeyframe(1.0 + i * 0.1, cur, step, {});
+  }
+  CHECK(smooth.staticMapVersion() > svInit);
+  RenderSnapshot incSeal;
+  smooth.extractIncrementalRenderSnapshot(inc2.staticVersion, incSeal, 2);
+  CHECK(incSeal.hasStaticData);
+  CHECK(incSeal.numStaticVoxels > 500);
+  CHECK(incSeal.numVoxels == 0);
+
+  // Fusing in active submap 1 leaves staticVersion unchanged and only populates active points
+  uint64_t svAfterSeal = incSeal.staticVersion;
+  SE3 poseNew{Mat3f::identity(), Vec3f{3.0f, 0.0f, 0.0f}};
+  smooth.fuseFrame(fA, poseNew * T_bc);
+  smooth.fuseFrame(fA, poseNew * T_bc);
+  CHECK(smooth.staticMapVersion() == svAfterSeal);
+  RenderSnapshot incActive;
+  smooth.extractIncrementalRenderSnapshot(svAfterSeal, incActive, 2);
+  CHECK(!incActive.hasStaticData);
+  CHECK(incActive.numVoxels > 500);
+
+  // Total points across static + active equals full extractRenderSnapshot
+  RenderSnapshot fullSnap;
+  smooth.extractRenderSnapshot(fullSnap, 2);
+  CHECK(incSeal.numStaticVoxels + incActive.numVoxels == fullSnap.numVoxels);
+
+  // Loop closure pose-graph optimization MUST bump staticVersion and shift exported static coordinates
+  RenderSnapshot beforeOpt;
+  smooth.extractIncrementalRenderSnapshot(0, beforeOpt, 2);
+  smooth.addLoopEdge(0, 12, SE3{Mat3f::identity(), Vec3f{0.5f, 0.0f, 0.0f}});
+  smooth.optimizePoseGraph(8);
+  CHECK(smooth.staticMapVersion() > svAfterSeal);
+  RenderSnapshot afterOpt;
+  smooth.extractIncrementalRenderSnapshot(svAfterSeal, afterOpt, 2);
+  CHECK(afterOpt.hasStaticData);
+  CHECK(afterOpt.numStaticVoxels == beforeOpt.numStaticVoxels);
+
+  // Compaction MUST bump staticVersion (tested on `backend` with 5k cap)
+  CHECK(backend.staticMapVersion() > sVer0);
+
+  // VslamEngine::getIncrementalRenderSnapshotIfChanged with Kotlin initial sentinel UINT64_MAX (-1L)
+  // plus loadMap -> configure(customCfg) -> reset applying customCfg
+  {
+    VslamEngine eng;
+    VslamConfig cfg;
+    cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu"};
+    eng.configure(cfg);
+    eng.start();
+    RosImage rgbImg{1.0, 640, 400, 1920, "bgr8", bgrA};
+    RosImage dImg{1.0, 640, 400, 1280, "mono16", dA};
+    eng.ingestRgbImage(std::move(rgbImg));
+    eng.ingestDepthImage(std::move(dImg));
+
+    constexpr uint64_t kSentinel = static_cast<uint64_t>(-1LL);
+    RenderSnapshot eSnap;
+    CHECK(eng.getIncrementalRenderSnapshotIfChanged(kSentinel, kSentinel, eSnap));
+    CHECK(eSnap.hasStaticData);
+    CHECK(eSnap.numVoxels > 500);
+    // Unchanged versions must return false
+    CHECK(!eng.getIncrementalRenderSnapshotIfChanged(eSnap.version, eSnap.staticVersion, eSnap));
+
+    // loadMap -> configure(customCfg) -> reset must apply customCfg.maxVoxels on reset
+    auto tmpEngineMap = (std::filesystem::temp_directory_path() / "vslam_eng_cfg_reset.rsvm").string();
+    CHECK(eng.saveMap(tmpEngineMap));
+    VslamEngine eng2;
+    CHECK(eng2.loadMap(tmpEngineMap));
+    VslamConfig customCfg = cfg;
+    customCfg.voxelSizeM = 0.05f;
+    customCfg.maxVoxels = 2000;
+    eng2.configure(customCfg);
+    eng2.reset();
+    eng2.start();
+    RosImage rgb2{2.0, 640, 400, 1920, "bgr8", bgrA};
+    RosImage d2{2.0, 640, 400, 1280, "mono16", dA};
+    eng2.ingestRgbImage(std::move(rgb2));
+    eng2.ingestDepthImage(std::move(d2));
+    CHECK(eng2.getStats().voxelCount > 0 && eng2.getStats().voxelCount <= 2000);
+    std::filesystem::remove(tmpEngineMap);
+  }
+
+  // Save/load and reset MUST bump staticVersion
+  auto tmpFile = (std::filesystem::temp_directory_path() / "vslam_split_test.rsvm").string();
+  CHECK(smooth.saveMapBinary(tmpFile));
+  uint64_t svBeforeLoad = smooth.staticMapVersion();
+  CHECK(smooth.loadMapBinary(tmpFile));
+  CHECK(smooth.staticMapVersion() > svBeforeLoad);
+  std::filesystem::remove(tmpFile);
+
+  uint64_t svBeforeReset = smooth.staticMapVersion();
+  smooth.reset();
+  CHECK(smooth.staticMapVersion() > svBeforeReset);
+  RenderSnapshot incReset;
+  smooth.extractIncrementalRenderSnapshot(svBeforeReset, incReset, 2);
+  CHECK(incReset.hasStaticData);
+  CHECK(incReset.numStaticVoxels == 0);
+  CHECK(incReset.numVoxels == 0);
+
+  std::printf("[PASS] testIncrementalStaticActiveSnapshots\n");
+}
+
 }  // namespace
 
 int main() {
@@ -485,6 +833,9 @@ int main() {
   testHybridRgbdTracking();
   testLoopClosurePoseGraphAndPersistence();
   testEngineEndToEndAndResumeAfterLoad();
+  testSubmapNoisePruningAndDeduplication();
+  testDefaultCapAndAutoCompaction();
+  testIncrementalStaticActiveSnapshots();
   std::printf("ALL VSLAM C++ UNIT TESTS PASSED!\n");
   return 0;
 }

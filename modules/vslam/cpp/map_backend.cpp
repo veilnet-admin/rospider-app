@@ -5,16 +5,101 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 
 namespace vslam {
 namespace {
 
 constexpr uint32_t kMapMagic = 0x4D565352u;  // "RSVM"
 constexpr uint32_t kMapVersion = 2;
-constexpr int kKeyframesPerSubmap = 6;
+constexpr int kKeyframesPerSubmap = 12;
+constexpr uint16_t kMaxVoxelWeight = 24;
+constexpr float kMaxCompactedVoxelSizeM = 0.50f;
+constexpr float kCompactStepScale = 1.4f;
 constexpr int kMinLoopGap = 10;
 constexpr int kLoopCooldownKf = 8;
 constexpr float kMaxLoopSearchDistM = 2.5f;
+
+inline void extendBounds(Submap& sm, const Vec3f& p) {
+  if (!sm.hasBounds) {
+    sm.localMin = p;
+    sm.localMax = p;
+    sm.hasBounds = true;
+    return;
+  }
+  sm.localMin.x = std::min(sm.localMin.x, p.x);
+  sm.localMin.y = std::min(sm.localMin.y, p.y);
+  sm.localMin.z = std::min(sm.localMin.z, p.z);
+  sm.localMax.x = std::max(sm.localMax.x, p.x);
+  sm.localMax.y = std::max(sm.localMax.y, p.y);
+  sm.localMax.z = std::max(sm.localMax.z, p.z);
+}
+
+void recomputeSubmapBounds(Submap& sm) {
+  sm.hasBounds = false;
+  for (const auto& kv : sm.voxels) {
+    extendBounds(sm, {kv.second.x, kv.second.y, kv.second.z});
+  }
+}
+
+void submapWorldAabb(const Submap& sm, Vec3f& outMin, Vec3f& outMax) {
+  const float xs[2] = {sm.localMin.x, sm.localMax.x};
+  const float ys[2] = {sm.localMin.y, sm.localMax.y};
+  const float zs[2] = {sm.localMin.z, sm.localMax.z};
+  bool first = true;
+  for (float x : xs) {
+    for (float y : ys) {
+      for (float z : zs) {
+        Vec3f w = sm.T_world_submap.transform({x, y, z});
+        if (first) {
+          outMin = w;
+          outMax = w;
+          first = false;
+        } else {
+          outMin.x = std::min(outMin.x, w.x);
+          outMin.y = std::min(outMin.y, w.y);
+          outMin.z = std::min(outMin.z, w.z);
+          outMax.x = std::max(outMax.x, w.x);
+          outMax.y = std::max(outMax.y, w.y);
+          outMax.z = std::max(outMax.z, w.z);
+        }
+      }
+    }
+  }
+}
+
+bool aabbOverlaps(const Vec3f& minA, const Vec3f& maxA, const Vec3f& minB, const Vec3f& maxB, float pad) {
+  return (minA.x - pad <= maxB.x && maxA.x + pad >= minB.x) &&
+         (minA.y - pad <= maxB.y && maxA.y + pad >= minB.y) &&
+         (minA.z - pad <= maxB.z && maxA.z + pad >= minB.z);
+}
+
+void shrinkVoxelMap(std::unordered_map<VoxelKey, Voxel, VoxelKeyHash>& m) {
+  if (m.empty()) {
+    std::unordered_map<VoxelKey, Voxel, VoxelKeyHash>().swap(m);
+  } else if (m.bucket_count() > 64 && m.size() * 4 < m.bucket_count()) {
+    m.rehash(m.size());
+  }
+}
+
+void mergeVoxelInto(Voxel& dst, const Vec3f& posInDst, const Vec3f& normInDst, float r, float g, float b, uint16_t srcW) {
+  uint32_t wDst = dst.weight;
+  uint32_t wSrc = std::max<uint32_t>(1, srcW);
+  uint32_t total = wDst + wSrc;
+  float alpha = static_cast<float>(wSrc) / static_cast<float>(total);
+  dst.x += (posInDst.x - dst.x) * alpha;
+  dst.y += (posInDst.y - dst.y) * alpha;
+  dst.z += (posInDst.z - dst.z) * alpha;
+  if (normInDst.normSq() > 0.5f) {
+    dst.nx += (normInDst.x - dst.nx) * alpha;
+    dst.ny += (normInDst.y - dst.ny) * alpha;
+    dst.nz += (normInDst.z - dst.nz) * alpha;
+  }
+  dst.r += (r - dst.r) * alpha;
+  dst.g += (g - dst.g) * alpha;
+  dst.b += (b - dst.b) * alpha;
+  dst.weight = static_cast<uint16_t>(std::min<uint32_t>(kMaxVoxelWeight, total));
+}
 
 inline int32_t quantize(float v, float invSize) {
   float scaled = std::clamp(v * invSize, -1e6f, 1e6f);
@@ -54,6 +139,7 @@ MapBackend::MapBackend(float voxelSizeM, size_t maxVoxels) {
 
 void MapBackend::setVoxelConfig(float voxelSizeM, size_t maxVoxels) {
   float safeSize = (std::isfinite(voxelSizeM) && voxelSizeM >= 0.005f && voxelSizeM <= 1.0f) ? voxelSizeM : 0.025f;
+  initialVoxelSizeM_ = safeSize;
   voxelSizeM_ = safeSize;
   invVoxelSize_ = 1.0f / safeSize;
   maxVoxels_ = std::max<size_t>(1000, maxVoxels);
@@ -63,10 +149,13 @@ void MapBackend::reset() {
   keyframes_.clear();
   edges_.clear();
   submaps_.clear();
+  voxelSizeM_ = initialVoxelSizeM_;
+  invVoxelSize_ = 1.0f / initialVoxelSizeM_;
   currentBasePose_ = SE3::identity();
   loopCount_ = 0;
   lastLoopKfIdx_ = -1000;
   ++version_;
+  ++staticVersion_;
 }
 
 void MapBackend::setCameraExtrinsic(const SE3& T_base_cam) {
@@ -98,6 +187,9 @@ bool MapBackend::addKeyframe(
   kf.keypoints = keypoints;
 
   if (submaps_.empty() || (newIdx % kKeyframesPerSubmap) == 0) {
+    if (!submaps_.empty()) {
+      sealActiveSubmap();
+    }
     Submap sm;
     sm.anchorKfIdx = newIdx;
     sm.T_world_submap = T_world_base;
@@ -332,6 +424,229 @@ void MapBackend::syncSubmapPoses() {
       sm.T_world_submap = keyframes_[sm.anchorKfIdx].T_world_base;
     }
   }
+  ++version_;
+  ++staticVersion_;
+}
+
+void MapBackend::sealActiveSubmap() {
+  if (submaps_.empty()) return;
+  ++staticVersion_;
+  Submap& cur = submaps_.back();
+
+  // 1. Prune single-hit noise speckles (already hidden by minWeight=2 renderer/PLY filter)
+  for (auto it = cur.voxels.begin(); it != cur.voxels.end();) {
+    if (it->second.weight < 2) {
+      it = cur.voxels.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  shrinkVoxelMap(cur.voxels);
+  recomputeSubmapBounds(cur);
+  if (!cur.hasBounds || submaps_.size() < 2) return;
+
+  // 2. Deduplicate against overlapping prior sealed submaps
+  Vec3f curMinW, curMaxW;
+  submapWorldAabb(cur, curMinW, curMaxW);
+  const size_t priorCount = submaps_.size() - 1;
+  bool prunedAny = false;
+
+  for (size_t j = 0; j < priorCount && !cur.voxels.empty(); ++j) {
+    Submap& prior = submaps_[j];
+    if (!prior.hasBounds) continue;
+    Vec3f pMinW, pMaxW;
+    submapWorldAabb(prior, pMinW, pMaxW);
+    if (!aabbOverlaps(curMinW, curMaxW, pMinW, pMaxW, voxelSizeM_)) continue;
+
+    SE3 T_prior_cur = prior.T_world_submap.inverse() * cur.T_world_submap;
+    for (auto it = cur.voxels.begin(); it != cur.voxels.end();) {
+      const Voxel& v = it->second;
+      Vec3f pInPrior = T_prior_cur.transform({v.x, v.y, v.z});
+      VoxelKey kInPrior{
+          quantize(pInPrior.x, invVoxelSize_),
+          quantize(pInPrior.y, invVoxelSize_),
+          quantize(pInPrior.z, invVoxelSize_),
+      };
+      auto hit = prior.voxels.find(kInPrior);
+      if (hit != prior.voxels.end()) {
+        Vec3f nInPrior = T_prior_cur.R * Vec3f{v.nx, v.ny, v.nz};
+        mergeVoxelInto(hit->second, pInPrior, nInPrior, v.r, v.g, v.b, v.weight);
+        extendBounds(prior, {hit->second.x, hit->second.y, hit->second.z});
+        it = cur.voxels.erase(it);
+        prunedAny = true;
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  if (prunedAny) {
+    shrinkVoxelMap(cur.voxels);
+    recomputeSubmapBounds(cur);
+  }
+}
+
+bool MapBackend::deduplicateAllSubmaps() {
+  if (submaps_.size() < 2) return false;
+  std::unordered_set<VoxelKey, VoxelKeyHash> occupied;
+  size_t sealedEst = 0;
+  for (size_t i = 0; i + 1 < submaps_.size(); ++i) sealedEst += submaps_[i].voxels.size();
+  occupied.reserve(std::min<size_t>(sealedEst, maxVoxels_));
+
+  bool sealedModified = false;
+  for (size_t i = 0; i < submaps_.size(); ++i) {
+    auto& sm = submaps_[i];
+    const SE3& T = sm.T_world_submap;
+    const bool isSealed = (i + 1 < submaps_.size());
+    bool removed = false;
+
+    // Only erase against strictly earlier submaps so a rotated submap never self-evicts
+    // and active weight==1 speckles never evict adjacent solid voxels.
+    if (i > 0) {
+      for (auto it = sm.voxels.begin(); it != sm.voxels.end();) {
+        const Voxel& v = it->second;
+        Vec3f pw = T.transform({v.x, v.y, v.z});
+        VoxelKey wk{
+            quantize(pw.x, invVoxelSize_),
+            quantize(pw.y, invVoxelSize_),
+            quantize(pw.z, invVoxelSize_),
+        };
+        if (occupied.find(wk) != occupied.end()) {
+          it = sm.voxels.erase(it);
+          removed = true;
+        } else {
+          ++it;
+        }
+      }
+      if (removed) {
+        if (isSealed) sealedModified = true;
+        shrinkVoxelMap(sm.voxels);
+        recomputeSubmapBounds(sm);
+      }
+    }
+
+    if (isSealed) {
+      for (const auto& kv : sm.voxels) {
+        const Voxel& v = kv.second;
+        Vec3f pw = T.transform({v.x, v.y, v.z});
+        occupied.emplace(VoxelKey{
+            quantize(pw.x, invVoxelSize_),
+            quantize(pw.y, invVoxelSize_),
+            quantize(pw.z, invVoxelSize_),
+        });
+      }
+    }
+  }
+  return sealedModified;
+}
+
+size_t MapBackend::compactToMakeRoom() {
+  const size_t target = (maxVoxels_ / 5) * 4;
+  bool sealedModified = false;
+
+  // Stage 1: Prune single-hit noise speckles from sealed submaps, then cross-submap deduplicate
+  if (submaps_.size() >= 2) {
+    for (size_t i = 0; i + 1 < submaps_.size(); ++i) {
+      auto& sm = submaps_[i];
+      bool removed = false;
+      for (auto it = sm.voxels.begin(); it != sm.voxels.end();) {
+        if (it->second.weight < 2) {
+          it = sm.voxels.erase(it);
+          removed = true;
+        } else {
+          ++it;
+        }
+      }
+      if (removed) {
+        sealedModified = true;
+        shrinkVoxelMap(sm.voxels);
+        recomputeSubmapBounds(sm);
+      }
+    }
+    if (deduplicateAllSubmaps()) sealedModified = true;
+  }
+
+  size_t curTotal = totalVoxels();
+  if (curTotal <= target) {
+    if (sealedModified) ++staticVersion_;
+    return curTotal;
+  }
+
+  // Stage 2: Adaptive voxel coarsening so recording continues across the whole explored area
+  int steps = 0;
+  while (curTotal > target && voxelSizeM_ < kMaxCompactedVoxelSizeM - 1e-5f && steps < 16) {
+    voxelSizeM_ = std::min(kMaxCompactedVoxelSizeM, voxelSizeM_ * kCompactStepScale);
+    invVoxelSize_ = 1.0f / voxelSizeM_;
+    for (auto& sm : submaps_) {
+      std::unordered_map<VoxelKey, Voxel, VoxelKeyHash> merged;
+      merged.reserve(sm.voxels.size() / 2 + 16);
+      for (const auto& kv : sm.voxels) {
+        const Voxel& v = kv.second;
+        VoxelKey nk{
+            quantize(v.x, invVoxelSize_),
+            quantize(v.y, invVoxelSize_),
+            quantize(v.z, invVoxelSize_),
+        };
+        auto hit = merged.find(nk);
+        if (hit == merged.end()) {
+          merged.emplace(nk, v);
+        } else {
+          mergeVoxelInto(hit->second, {v.x, v.y, v.z}, {v.nx, v.ny, v.nz}, v.r, v.g, v.b, v.weight);
+        }
+      }
+      sm.voxels.swap(merged);
+      recomputeSubmapBounds(sm);
+    }
+    if (submaps_.size() >= 2) sealedModified = true;
+    deduplicateAllSubmaps();
+    curTotal = totalVoxels();
+    ++steps;
+  }
+
+  // Stage 3: Extreme safety fallback if still above target at max voxel size
+  if (curTotal > target && !submaps_.empty()) {
+    auto& active = submaps_.back();
+    bool removed = false;
+    for (auto it = active.voxels.begin(); it != active.voxels.end();) {
+      if (it->second.weight < 2) {
+        it = active.voxels.erase(it);
+        removed = true;
+      } else {
+        ++it;
+      }
+    }
+    if (removed) {
+      shrinkVoxelMap(active.voxels);
+      recomputeSubmapBounds(active);
+    }
+    curTotal = totalVoxels();
+  }
+  if (curTotal > target) {
+    bool keep = true;
+    for (size_t i = 0; i < submaps_.size() && curTotal > target; ++i) {
+      auto& sm = submaps_[i];
+      bool removed = false;
+      for (auto it = sm.voxels.begin(); it != sm.voxels.end() && curTotal > target;) {
+        if (!keep) {
+          it = sm.voxels.erase(it);
+          --curTotal;
+          removed = true;
+        } else {
+          ++it;
+        }
+        keep = !keep;
+      }
+      if (removed) {
+        if (i + 1 < submaps_.size()) sealedModified = true;
+        shrinkVoxelMap(sm.voxels);
+        recomputeSubmapBounds(sm);
+      }
+    }
+    curTotal = totalVoxels();
+  }
+
+  if (sealedModified || steps > 0) ++staticVersion_;
+  return curTotal;
 }
 
 void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
@@ -340,8 +655,8 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
   SE3 T_sm_cam = sm.T_world_submap.inverse() * T_world_cam;
 
   size_t currentTotal = totalVoxels();
+  int compactionsThisFrame = 0;
   constexpr int kFuseStep = 2;
-  constexpr uint16_t kMaxWeight = 24;
 
   for (int y = 2; y < frame.height - 2; y += kFuseStep) {
     for (int x = 2; x < frame.width - 2; x += kFuseStep) {
@@ -361,6 +676,20 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
 
       auto it = sm.voxels.find(key);
       if (it == sm.voxels.end()) {
+        if (currentTotal >= maxVoxels_) {
+          if (compactionsThisFrame >= 2) continue;
+          currentTotal = compactToMakeRoom();
+          ++compactionsThisFrame;
+          key = {
+              quantize(pSm.x, invVoxelSize_),
+              quantize(pSm.y, invVoxelSize_),
+              quantize(pSm.z, invVoxelSize_),
+          };
+          it = sm.voxels.find(key);
+        }
+      }
+
+      if (it == sm.voxels.end()) {
         if (currentTotal >= maxVoxels_) continue;
         Voxel v;
         v.x = pSm.x; v.y = pSm.y; v.z = pSm.z;
@@ -370,10 +699,11 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
         v.b = frame.rgb[idx * 3 + 2];
         v.weight = 1;
         sm.voxels.emplace(key, v);
+        extendBounds(sm, pSm);
         ++currentTotal;
       } else {
         Voxel& v = it->second;
-        uint16_t nw = static_cast<uint16_t>(std::min<int>(kMaxWeight, v.weight + 1));
+        uint16_t nw = static_cast<uint16_t>(std::min<int>(kMaxVoxelWeight, v.weight + 1));
         float alpha = 1.0f / static_cast<float>(nw);
         v.x += (pSm.x - v.x) * alpha;
         v.y += (pSm.y - v.y) * alpha;
@@ -399,12 +729,71 @@ size_t MapBackend::totalVoxels() const {
   return total;
 }
 
-void MapBackend::extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight) const {
-  out.version = version_;
-  out.positions.clear();
-  out.colors.clear();
+namespace {
+
+int appendSubmapPoints(
+    const Submap& sm,
+    uint16_t minWeight,
+    std::vector<float>& positions,
+    std::vector<uint8_t>& colors) {
+  const SE3& T = sm.T_world_submap;
+  int count = 0;
+  for (const auto& kv : sm.voxels) {
+    const Voxel& v = kv.second;
+    if (v.weight < minWeight) continue;
+    Vec3f pw = T.transform({v.x, v.y, v.z});
+    positions.push_back(pw.x);
+    positions.push_back(pw.y);
+    positions.push_back(pw.z);
+    colors.push_back(static_cast<uint8_t>(std::clamp(v.r, 0.0f, 255.0f)));
+    colors.push_back(static_cast<uint8_t>(std::clamp(v.g, 0.0f, 255.0f)));
+    colors.push_back(static_cast<uint8_t>(std::clamp(v.b, 0.0f, 255.0f)));
+    colors.push_back(255);
+    ++count;
+  }
+  return count;
+}
+
+void fillTrajectoryAndLoops(
+    const std::vector<Keyframe>& keyframes,
+    const std::vector<PoseGraphEdge>& edges,
+    const SE3& currentBasePose,
+    int loopCount,
+    RenderSnapshot& out) {
   out.trajectory.clear();
   out.loopLines.clear();
+  out.trajectory.reserve(keyframes.size() * 3);
+  for (const auto& kf : keyframes) {
+    out.trajectory.push_back(kf.T_world_base.t.x);
+    out.trajectory.push_back(kf.T_world_base.t.y);
+    out.trajectory.push_back(kf.T_world_base.t.z + 0.08f);
+  }
+
+  const int nKf = static_cast<int>(keyframes.size());
+  for (const auto& e : edges) {
+    if (!e.isLoop || e.fromIdx < 0 || e.fromIdx >= nKf || e.toIdx < 0 || e.toIdx >= nKf) continue;
+    const Vec3f& a = keyframes[e.fromIdx].T_world_base.t;
+    const Vec3f& b = keyframes[e.toIdx].T_world_base.t;
+    out.loopLines.push_back(a.x); out.loopLines.push_back(a.y); out.loopLines.push_back(a.z + 0.10f);
+    out.loopLines.push_back(b.x); out.loopLines.push_back(b.y); out.loopLines.push_back(b.z + 0.10f);
+  }
+
+  out.robotPose = currentBasePose;
+  out.numKeyframes = nKf;
+  out.numLoops = loopCount;
+}
+
+}  // namespace
+
+void MapBackend::extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight) const {
+  out.version = version_;
+  out.staticVersion = staticVersion_;
+  out.hasStaticData = false;
+  out.staticPositions.clear();
+  out.staticColors.clear();
+  out.numStaticVoxels = 0;
+  out.positions.clear();
+  out.colors.clear();
 
   uint16_t effectiveMinWeight = (keyframes_.size() <= 1) ? 1 : minWeight;
 
@@ -414,42 +803,47 @@ void MapBackend::extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight) 
 
   int count = 0;
   for (const auto& sm : submaps_) {
-    const SE3& T = sm.T_world_submap;
-    for (const auto& kv : sm.voxels) {
-      const Voxel& v = kv.second;
-      if (v.weight < effectiveMinWeight) continue;
-      Vec3f pw = T.transform({v.x, v.y, v.z});
-      out.positions.push_back(pw.x);
-      out.positions.push_back(pw.y);
-      out.positions.push_back(pw.z);
-      out.colors.push_back(static_cast<uint8_t>(std::clamp(v.r, 0.0f, 255.0f)));
-      out.colors.push_back(static_cast<uint8_t>(std::clamp(v.g, 0.0f, 255.0f)));
-      out.colors.push_back(static_cast<uint8_t>(std::clamp(v.b, 0.0f, 255.0f)));
-      out.colors.push_back(255);
-      ++count;
-    }
+    count += appendSubmapPoints(sm, effectiveMinWeight, out.positions, out.colors);
   }
 
-  out.trajectory.reserve(keyframes_.size() * 3);
-  for (const auto& kf : keyframes_) {
-    out.trajectory.push_back(kf.T_world_base.t.x);
-    out.trajectory.push_back(kf.T_world_base.t.y);
-    out.trajectory.push_back(kf.T_world_base.t.z + 0.08f);
-  }
-
-  const int nKf = static_cast<int>(keyframes_.size());
-  for (const auto& e : edges_) {
-    if (!e.isLoop || e.fromIdx < 0 || e.fromIdx >= nKf || e.toIdx < 0 || e.toIdx >= nKf) continue;
-    const Vec3f& a = keyframes_[e.fromIdx].T_world_base.t;
-    const Vec3f& b = keyframes_[e.toIdx].T_world_base.t;
-    out.loopLines.push_back(a.x); out.loopLines.push_back(a.y); out.loopLines.push_back(a.z + 0.10f);
-    out.loopLines.push_back(b.x); out.loopLines.push_back(b.y); out.loopLines.push_back(b.z + 0.10f);
-  }
-
-  out.robotPose = currentBasePose_;
   out.numVoxels = count;
-  out.numKeyframes = nKf;
-  out.numLoops = loopCount_;
+  fillTrajectoryAndLoops(keyframes_, edges_, currentBasePose_, loopCount_, out);
+}
+
+void MapBackend::extractIncrementalRenderSnapshot(
+    uint64_t lastStaticVersion, RenderSnapshot& out, uint16_t minWeight) const {
+  out.version = version_;
+  out.staticVersion = staticVersion_;
+  out.hasStaticData = (staticVersion_ != lastStaticVersion);
+  out.staticPositions.clear();
+  out.staticColors.clear();
+  out.numStaticVoxels = 0;
+  out.positions.clear();
+  out.colors.clear();
+  out.numVoxels = 0;
+
+  uint16_t effectiveMinWeight = (keyframes_.size() <= 1) ? 1 : minWeight;
+
+  if (out.hasStaticData && submaps_.size() >= 2) {
+    size_t estStatic = 0;
+    for (size_t i = 0; i + 1 < submaps_.size(); ++i) estStatic += submaps_[i].voxels.size();
+    out.staticPositions.reserve(estStatic * 3);
+    out.staticColors.reserve(estStatic * 4);
+    int staticCount = 0;
+    for (size_t i = 0; i + 1 < submaps_.size(); ++i) {
+      staticCount += appendSubmapPoints(submaps_[i], minWeight, out.staticPositions, out.staticColors);
+    }
+    out.numStaticVoxels = staticCount;
+  }
+
+  if (!submaps_.empty()) {
+    const Submap& active = submaps_.back();
+    out.positions.reserve(active.voxels.size() * 3);
+    out.colors.reserve(active.voxels.size() * 4);
+    out.numVoxels = appendSubmapPoints(active, effectiveMinWeight, out.positions, out.colors);
+  }
+
+  fillTrajectoryAndLoops(keyframes_, edges_, currentBasePose_, loopCount_, out);
 }
 
 bool MapBackend::saveMapBinary(const std::string& path) const {
@@ -591,6 +985,7 @@ bool MapBackend::loadMapBinary(const std::string& path) {
         return false;
       }
       sms[i].voxels.emplace(k, v);
+      extendBounds(sms[i], {v.x, v.y, v.z});
       ++loadedVoxels;
     }
   }
@@ -604,6 +999,7 @@ bool MapBackend::loadMapBinary(const std::string& path) {
   submaps_ = std::move(sms);
   currentBasePose_ = keyframes_.empty() ? SE3::identity() : keyframes_.back().T_world_base;
   ++version_;
+  ++staticVersion_;
   return true;
 }
 

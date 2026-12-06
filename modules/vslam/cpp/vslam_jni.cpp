@@ -13,7 +13,10 @@ namespace {
 std::string toStdString(JNIEnv* env, jstring s) {
   if (!s) return {};
   const char* chars = env->GetStringUTFChars(s, nullptr);
-  if (!chars) return {};
+  if (!chars) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return {};
+  }
   std::string out(chars);
   env->ReleaseStringUTFChars(s, chars);
   return out;
@@ -140,7 +143,10 @@ JNIEXPORT jfloatArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetStats(
     JNIEnv* env, jclass, jlong handle) {
   try {
     jfloatArray out = env->NewFloatArray(11);
-    if (!out) return nullptr;
+    if (!out) {
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      return nullptr;
+    }
     float vals[11] = {0};
     if (auto* eng = fromHandle(handle)) {
       vslam::VslamStats s = eng->getStats();
@@ -163,61 +169,101 @@ JNIEXPORT jfloatArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetStats(
   }
 }
 
-// Packs render snapshot into a little-endian byte array when version != lastVersion.
+// Packs incremental render snapshot (static sealed submaps only when staticVersion changed + active submap)
+// into a little-endian byte array directly into the JNI jbyteArray to avoid extra full-cloud copies.
 JNIEXPORT jbyteArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetRenderSnapshot(
-    JNIEnv* env, jclass, jlong handle, jlong lastVersion) {
+    JNIEnv* env, jclass, jlong handle, jlong lastVersion, jlong lastStaticVersion) {
   try {
     auto* eng = fromHandle(handle);
     if (!eng) return nullptr;
 
     vslam::RenderSnapshot snap;
-    if (!eng->getRenderSnapshotIfChanged(static_cast<uint64_t>(lastVersion), snap)) {
+    if (!eng->getIncrementalRenderSnapshotIfChanged(
+            static_cast<uint64_t>(lastVersion), static_cast<uint64_t>(lastStaticVersion), snap)) {
       return nullptr;
     }
 
-    if (snap.numVoxels < 0 ||
+    const bool hasStatic = snap.hasStaticData;
+    if (snap.numVoxels < 0 || snap.numStaticVoxels < 0 ||
         snap.positions.size() != static_cast<size_t>(snap.numVoxels) * 3 ||
         snap.colors.size() != static_cast<size_t>(snap.numVoxels) * 4) {
       return nullptr;
     }
+    if (hasStatic &&
+        (snap.staticPositions.size() != static_cast<size_t>(snap.numStaticVoxels) * 3 ||
+         snap.staticColors.size() != static_cast<size_t>(snap.numStaticVoxels) * 4)) {
+      return nullptr;
+    }
 
-    const int32_t numPoints = snap.numVoxels;
-    const int32_t numTraj = static_cast<int32_t>(snap.trajectory.size() / 3);
-    const int32_t numLoopVerts = static_cast<int32_t>(snap.loopLines.size() / 3);
+    const size_t trajVerts = snap.trajectory.size() / 3;
+    const size_t loopVerts = snap.loopLines.size() / 3;
+    if (trajVerts > static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
+        loopVerts > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+      return nullptr;
+    }
+    const int32_t hasStaticFlag = hasStatic ? 1 : 0;
+    const int32_t numStaticPts = hasStatic ? snap.numStaticVoxels : 0;
+    const int32_t numActivePts = snap.numVoxels;
+    const int32_t numTraj = static_cast<int32_t>(trajVerts);
+    const int32_t numLoopVerts = static_cast<int32_t>(loopVerts);
 
-    const size_t headerBytes = 8 + 4 + 4 + 4 + 12 * 4;
-    const size_t posBytes = static_cast<size_t>(numPoints) * 3 * 4;
-    const size_t colBytes = static_cast<size_t>(numPoints) * 4;
-    const size_t trajBytes = static_cast<size_t>(numTraj) * 3 * 4;
-    const size_t loopBytes = static_cast<size_t>(numLoopVerts) * 3 * 4;
-    const size_t totalBytes = headerBytes + posBytes + colBytes + trajBytes + loopBytes;
-    if (totalBytes > static_cast<size_t>(std::numeric_limits<jsize>::max())) return nullptr;
+    constexpr size_t kHeaderBytes = 8 + 8 + 4 + 4 + 4 + 4 + 4 + 12 * 4;  // 84 bytes
+    const uint64_t staticPosBytes = static_cast<uint64_t>(numStaticPts) * 12ULL;
+    const uint64_t staticColBytes = static_cast<uint64_t>(numStaticPts) * 4ULL;
+    const uint64_t activePosBytes = static_cast<uint64_t>(numActivePts) * 12ULL;
+    const uint64_t activeColBytes = static_cast<uint64_t>(numActivePts) * 4ULL;
+    const uint64_t trajBytes = static_cast<uint64_t>(numTraj) * 12ULL;
+    const uint64_t loopBytes = static_cast<uint64_t>(numLoopVerts) * 12ULL;
+    const uint64_t totalBytes =
+        kHeaderBytes + staticPosBytes + staticColBytes + activePosBytes + activeColBytes + trajBytes + loopBytes;
+    if (totalBytes > static_cast<uint64_t>(std::numeric_limits<jsize>::max())) return nullptr;
 
-    std::vector<uint8_t> packed(totalBytes);
-    uint8_t* p = packed.data();
-    auto put = [&](const void* src, size_t n) {
-      if (n > 0) {
-        std::memcpy(p, src, n);
-        p += n;
-      }
+    uint8_t header[kHeaderBytes];
+    uint8_t* hp = header;
+    auto putHdr = [&](const void* src, size_t n) {
+      std::memcpy(hp, src, n);
+      hp += n;
     };
-
     int64_t ver = static_cast<int64_t>(snap.version);
-    put(&ver, 8);
-    put(&numPoints, 4);
-    put(&numTraj, 4);
-    put(&numLoopVerts, 4);
-    put(snap.robotPose.R.m, 9 * 4);
+    int64_t sver = static_cast<int64_t>(snap.staticVersion);
+    putHdr(&ver, 8);
+    putHdr(&sver, 8);
+    putHdr(&hasStaticFlag, 4);
+    putHdr(&numStaticPts, 4);
+    putHdr(&numActivePts, 4);
+    putHdr(&numTraj, 4);
+    putHdr(&numLoopVerts, 4);
+    putHdr(snap.robotPose.R.m, 9 * 4);
     float t[3] = {snap.robotPose.t.x, snap.robotPose.t.y, snap.robotPose.t.z};
-    put(t, 3 * 4);
-    put(snap.positions.data(), posBytes);
-    put(snap.colors.data(), colBytes);
-    put(snap.trajectory.data(), trajBytes);
-    put(snap.loopLines.data(), loopBytes);
+    putHdr(t, 3 * 4);
 
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(totalBytes));
-    if (!arr) return nullptr;
-    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(totalBytes), reinterpret_cast<const jbyte*>(packed.data()));
+    if (!arr) {
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      return nullptr;
+    }
+
+    jsize offset = 0;
+    auto writeSlice = [&](const void* src, uint64_t len) -> bool {
+      if (len == 0) return true;
+      env->SetByteArrayRegion(arr, offset, static_cast<jsize>(len), reinterpret_cast<const jbyte*>(src));
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+      }
+      offset += static_cast<jsize>(len);
+      return true;
+    };
+
+    if (!writeSlice(header, kHeaderBytes) ||
+        !writeSlice(snap.staticPositions.data(), staticPosBytes) ||
+        !writeSlice(snap.staticColors.data(), staticColBytes) ||
+        !writeSlice(snap.positions.data(), activePosBytes) ||
+        !writeSlice(snap.colors.data(), activeColBytes) ||
+        !writeSlice(snap.trajectory.data(), trajBytes) ||
+        !writeSlice(snap.loopLines.data(), loopBytes)) {
+      return nullptr;
+    }
     return arr;
   } catch (...) {
     return nullptr;

@@ -50,15 +50,23 @@ struct Submap {
   int anchorKfIdx = 0;
   SE3 T_world_submap = SE3::identity();
   std::unordered_map<VoxelKey, Voxel, VoxelKeyHash> voxels;
+  Vec3f localMin{0.0f, 0.0f, 0.0f};
+  Vec3f localMax{0.0f, 0.0f, 0.0f};
+  bool hasBounds = false;
 };
 
 struct RenderSnapshot {
   uint64_t version = 1;
-  std::vector<float> positions;   // x, y, z * numPoints (world frame, Z up)
-  std::vector<uint8_t> colors;    // r, g, b, a * numPoints
-  std::vector<float> trajectory;  // x, y, z * numKeyframes
-  std::vector<float> loopLines;   // x0,y0,z0, x1,y1,z1 * numLoops
+  uint64_t staticVersion = 1;
+  bool hasStaticData = true;
+  std::vector<float> staticPositions;  // x, y, z * numStaticVoxels (sealed submaps)
+  std::vector<uint8_t> staticColors;   // r, g, b, a * numStaticVoxels
+  std::vector<float> positions;        // x, y, z * numVoxels (active submap in split mode, or full cloud)
+  std::vector<uint8_t> colors;         // r, g, b, a * numVoxels
+  std::vector<float> trajectory;       // x, y, z * numKeyframes
+  std::vector<float> loopLines;        // x0,y0,z0, x1,y1,z1 * numLoops
   SE3 robotPose = SE3::identity();
+  int numStaticVoxels = 0;
   int numVoxels = 0;
   int numKeyframes = 0;
   int numLoops = 0;
@@ -66,7 +74,8 @@ struct RenderSnapshot {
 
 class MapBackend {
  public:
-  explicit MapBackend(float voxelSizeM = 0.025f, size_t maxVoxels = 400000);
+  static constexpr size_t kDefaultMaxVoxels = 2000000;
+  explicit MapBackend(float voxelSizeM = 0.025f, size_t maxVoxels = kDefaultMaxVoxels);
 
   void reset();
   void setVoxelConfig(float voxelSizeM, size_t maxVoxels);
@@ -88,6 +97,7 @@ class MapBackend {
   void setCurrentPose(const SE3& T_world_base);
 
   void extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight = 2) const;
+  void extractIncrementalRenderSnapshot(uint64_t lastStaticVersion, RenderSnapshot& out, uint16_t minWeight = 2) const;
 
   bool saveMapBinary(const std::string& path) const;
   bool loadMapBinary(const std::string& path);
@@ -96,17 +106,24 @@ class MapBackend {
   const std::vector<Keyframe>& keyframes() const { return keyframes_; }
   const std::vector<PoseGraphEdge>& edges() const { return edges_; }
   size_t totalVoxels() const;
+  float voxelSizeM() const { return voxelSizeM_; }
+  size_t maxVoxels() const { return maxVoxels_; }
   int loopCount() const { return loopCount_; }
   uint64_t mapVersion() const { return version_; }
+  uint64_t staticMapVersion() const { return staticVersion_; }
   SE3 currentRobotPose() const { return currentBasePose_; }
 
  private:
   bool tryDetectLoopClosure(int curKfIdx);
   void syncSubmapPoses();
+  void sealActiveSubmap();
+  bool deduplicateAllSubmaps();
+  size_t compactToMakeRoom();
 
-  float voxelSizeM_;
-  float invVoxelSize_;
-  size_t maxVoxels_;
+  float initialVoxelSizeM_ = 0.025f;
+  float voxelSizeM_ = 0.025f;
+  float invVoxelSize_ = 40.0f;
+  size_t maxVoxels_ = kDefaultMaxVoxels;
   SE3 T_base_cam_ = SE3::identity();
   SE3 currentBasePose_ = SE3::identity();
 
@@ -115,7 +132,8 @@ class MapBackend {
   std::vector<Submap> submaps_;
   int loopCount_ = 0;
   int lastLoopKfIdx_ = -1000;
-  uint64_t version_ = 1;  // strictly monotonic, never resets to 0
+  uint64_t version_ = 1;        // strictly monotonic, never resets to 0
+  uint64_t staticVersion_ = 1;  // bumps only when sealed submaps change
 };
 
 }  // namespace vslam
