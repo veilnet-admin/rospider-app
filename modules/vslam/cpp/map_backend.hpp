@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "frontend.hpp"
+#include "lidar.hpp"
 #include "math3d.hpp"
 
 namespace vslam {
@@ -44,6 +45,7 @@ struct Keyframe {
   double stampSec = 0.0;
   SE3 T_world_base = SE3::identity();
   std::vector<Keypoint3D> keypoints;
+  std::vector<LidarPoint2D> lidarPts;
 };
 
 struct Submap {
@@ -83,12 +85,16 @@ class MapBackend {
 
   bool shouldInsertKeyframe(const SE3& T_world_base) const;
 
-  // Insert a new keyframe, run loop closure detection (with cooldown) + pose-graph optimization if triggered.
+  // Insert a new keyframe, run loop closure detection (visual + 360° LiDAR) + pose-graph optimization if triggered.
   bool addKeyframe(
       double stampSec,
       const SE3& T_world_base,
       const SE3& T_prev_cur_base,
-      const std::vector<Keypoint3D>& keypoints);
+      const std::vector<Keypoint3D>& keypoints,
+      const std::vector<LidarPoint2D>& lidarPts = {});
+
+  // Build a local 2D LiDAR reference point cloud from recent keyframes transformed into `T_world_ref` frame.
+  void buildLocalLidarMap(std::vector<LidarPoint2D>& out, const SE3& T_world_ref, int maxRecentKfs = 6) const;
 
   void fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam);
 

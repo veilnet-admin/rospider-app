@@ -6,6 +6,7 @@
 
 #include "cbor_ros.hpp"
 #include "frontend.hpp"
+#include "lidar.hpp"
 #include "map_backend.hpp"
 
 namespace vslam {
@@ -58,6 +59,7 @@ class VslamEngine {
 
   void ingestOdom(const RosOdometry& odom);
   void ingestImu(const RosImu& imu);
+  void ingestLaserScan(const RosLaserScan& scan);
   void ingestCameraInfo(const RosCameraInfo& info);
   void ingestRgbImage(RosImage&& img);
   void ingestDepthImage(RosImage&& img);
@@ -77,6 +79,8 @@ class VslamEngine {
   void tryProcessPairedFramesLocked();
   bool lookupOdomPoseLocked(double stampSec, SE3& out) const;
   bool lookupImuAttitudeLocked(double stampSec, float& roll, float& pitch) const;
+  bool integrateImuYawDeltaLocked(double t0, double t1, float& outDyaw) const;
+  bool lookupLidarScanLocked(double stampSec, LidarScan2D& out) const;
   void processPairLocked(const RosImage& rgb, const RosImage& depth);
   void publishStatsLocked();
 
@@ -96,9 +100,13 @@ class VslamEngine {
   std::deque<RosImage> depthQueue_;
   std::deque<RosOdometry> odomBuffer_;
   std::deque<RosImu> imuBuffer_;
+  std::deque<LidarScan2D> scanBuffer_;
 
   RgbdFrame refFrame_;
   RgbdFrame curFrameScratch_;
+  std::vector<LidarPoint2D> refLidarMap_;
+  LidarScan2D latestScan_;
+  bool hasLatestScan_ = false;
   SE3 T_world_base_ = SE3::identity();
   SE3 lastKfPoseBase_ = SE3::identity();
   bool hasPrevOdom_ = false;

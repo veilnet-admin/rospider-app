@@ -8,7 +8,9 @@ namespace {
 
 constexpr size_t kMaxImageQueue = 4;
 constexpr size_t kMaxSensorBuffer = 120;
+constexpr size_t kMaxScanBuffer = 32;
 constexpr double kMaxPairDeltaSec = 0.065;
+constexpr double kMaxScanDeltaSec = 0.15;
 
 template <typename T>
 const T* findNearestSample(const std::deque<T>& buf, double stampSec, double maxDiffSec) {
@@ -82,8 +84,16 @@ void VslamEngine::configure(const VslamConfig& cfg) {
   depthQueue_.clear();
   odomBuffer_.clear();
   imuBuffer_.clear();
+  scanBuffer_.clear();
   hasRefFrame_ = false;
   hasPrevOdom_ = false;
+  hasLatestScan_ = false;
+  latestScan_.pts.clear();
+  if (!backend_.keyframes().empty()) {
+    backend_.buildLocalLidarMap(refLidarMap_, backend_.currentRobotPose(), 6);
+  } else {
+    refLidarMap_.clear();
+  }
   lastFrameDeltaBase_ = SE3::identity();
   lastFrameStamp_ = 0.0;
   smoothedFps_ = 0.0f;
@@ -118,7 +128,11 @@ void VslamEngine::reset() {
   depthQueue_.clear();
   odomBuffer_.clear();
   imuBuffer_.clear();
+  scanBuffer_.clear();
   refFrame_ = RgbdFrame{};
+  refLidarMap_.clear();
+  latestScan_ = LidarScan2D{};
+  hasLatestScan_ = false;
   hasRefFrame_ = false;
   hasPrevOdom_ = false;
   T_world_base_ = SE3::identity();
@@ -157,6 +171,9 @@ void VslamEngine::ingestCbor(const uint8_t* data, size_t len) {
     case ParsedTopicKind::Imu:
       ingestImu(msg.imu);
       break;
+    case ParsedTopicKind::LaserScan:
+      ingestLaserScan(msg.scan);
+      break;
     default:
       break;
   }
@@ -181,6 +198,9 @@ void VslamEngine::ingestJson(const std::string& json) {
     case ParsedTopicKind::Imu:
       ingestImu(msg.imu);
       break;
+    case ParsedTopicKind::LaserScan:
+      ingestLaserScan(msg.scan);
+      break;
     default:
       break;
   }
@@ -198,6 +218,16 @@ void VslamEngine::ingestImu(const RosImu& imu) {
   std::lock_guard<std::mutex> lock(mutex_);
   imuBuffer_.push_back(imu);
   while (imuBuffer_.size() > kMaxSensorBuffer) imuBuffer_.pop_front();
+}
+
+void VslamEngine::ingestLaserScan(const RosLaserScan& scan) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  LidarScan2D parsed;
+  if (!buildLidarScan2D(scan, T_base_lidar_, cfg_.minLidarM, cfg_.maxLidarM, parsed)) return;
+  latestScan_ = parsed;
+  hasLatestScan_ = true;
+  scanBuffer_.push_back(std::move(parsed));
+  while (scanBuffer_.size() > kMaxScanBuffer) scanBuffer_.pop_front();
 }
 
 void VslamEngine::ingestCameraInfo(const RosCameraInfo& info) {
@@ -271,6 +301,42 @@ bool VslamEngine::lookupImuAttitudeLocked(double stampSec, float& roll, float& p
   return std::isfinite(roll) && std::isfinite(pitch);
 }
 
+bool VslamEngine::integrateImuYawDeltaLocked(double t0, double t1, float& outDyaw) const {
+  outDyaw = 0.0f;
+  if (t1 <= t0 || (t1 - t0) > 1.0 || imuBuffer_.empty()) return false;
+
+  double acc = 0.0;
+  double prevT = t0;
+  int used = 0;
+  for (const auto& s : imuBuffer_) {
+    if (!s.hasGyro || !std::isfinite(s.gyroZ)) continue;
+    if (s.stampSec <= t0) {
+      prevT = s.stampSec;
+      continue;
+    }
+    if (s.stampSec > t1 + 0.02) break;
+    double endT = std::min(s.stampSec, t1);
+    double startT = std::max(prevT, t0);
+    double dt = endT - startT;
+    if (dt > 0.0 && dt <= 0.15) {
+      float gz = (std::abs(s.gyroZ) < 0.003f) ? 0.0f : s.gyroZ;
+      acc += static_cast<double>(gz) * dt;
+      ++used;
+    }
+    prevT = s.stampSec;
+  }
+  if (used == 0 || !std::isfinite(acc)) return false;
+  outDyaw = static_cast<float>(acc);
+  return true;
+}
+
+bool VslamEngine::lookupLidarScanLocked(double stampSec, LidarScan2D& out) const {
+  const auto* sample = findNearestSample(scanBuffer_, stampSec, kMaxScanDeltaSec);
+  if (!sample) return false;
+  out = *sample;
+  return true;
+}
+
 void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) {
   if (rgb.width != depth.width || rgb.height != depth.height) return;
   if (rgb.width == 0 || rgb.height == 0 || rgb.width > 8192 || rgb.height > 8192) return;
@@ -303,6 +369,7 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
     return;
   }
 
+  const double prevFrameStamp = lastFrameStamp_;
   if (lastFrameStamp_ > 0.0 && depth.stampSec > lastFrameStamp_) {
     double dt = depth.stampSec - lastFrameStamp_;
     if (dt > 0.005 && dt < 2.0) {
@@ -314,6 +381,8 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
 
   SE3 odomNow = SE3::identity();
   bool hasOdomNow = lookupOdomPoseLocked(depth.stampSec, odomNow);
+  LidarScan2D curLidar;
+  bool hasLidar = lookupLidarScanLocked(depth.stampSec, curLidar);
 
   if (!hasRefFrame_) {
     if (backend_.keyframes().empty()) {
@@ -323,12 +392,16 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
         T_world_base_.R = rotationFromRPY(imuRoll, imuPitch, 0.0f);
       }
       lastKfPoseBase_ = T_world_base_;
-      backend_.addKeyframe(depth.stampSec, T_world_base_, SE3::identity(), curFrameScratch_.keypoints);
+      std::vector<LidarPoint2D> kfLidar;
+      if (hasLidar) downsampleScanForKeyframe(curLidar, kfLidar, 180);
+      backend_.addKeyframe(depth.stampSec, T_world_base_, SE3::identity(), curFrameScratch_.keypoints, kfLidar);
+      backend_.buildLocalLidarMap(refLidarMap_, lastKfPoseBase_, 6);
       backend_.fuseFrame(curFrameScratch_, T_world_base_ * T_base_cam_);
     } else {
       // Resuming after loadMap(): anchor new reference frame at the loaded map's current pose
       T_world_base_ = backend_.currentRobotPose();
       lastKfPoseBase_ = T_world_base_;
+      backend_.buildLocalLidarMap(refLidarMap_, lastKfPoseBase_, 6);
     }
     if (hasOdomNow) {
       prevOdomPose_ = odomNow;
@@ -350,6 +423,14 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
     hasPrevOdom_ = true;
   }
 
+  // Fuse IMU gyro yaw rate into motion prior (zero wheel-slip rotation estimate)
+  float gyroDyaw = 0.0f;
+  if (prevFrameStamp > 0.0 && integrateImuYawDeltaLocked(prevFrameStamp, depth.stampSec, gyroDyaw)) {
+    float dr = 0, dp = 0, dy = 0;
+    rpyFromRotation(deltaBasePrior.R, dr, dp, dy);
+    deltaBasePrior.R = rotationFromRPY(dr, dp, gyroDyaw);
+  }
+
   SE3 T_ref_cur_base_prior = (lastKfPoseBase_.inverse() * T_world_base_) * deltaBasePrior;
   SE3 T_ref_cur_cam_prior = T_base_cam_.inverse() * T_ref_cur_base_prior * T_base_cam_;
 
@@ -358,6 +439,47 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
   lastIcpInliers_ = tr.icpInliers;
 
   SE3 T_ref_cur_base = T_base_cam_ * tr.T_ref_cur * T_base_cam_.inverse();
+  const bool rgbdOk = (tr.usedVisual || tr.usedIcp);
+
+  // Fuse 2D LiDAR scan-to-local-map alignment for planar (x, y, yaw) stability
+  bool lidarOk = false;
+  if (hasLidar && refLidarMap_.size() >= 16) {
+    const SE3& lidarInit = rgbdOk ? T_ref_cur_base : T_ref_cur_base_prior;
+    float ir = 0, ip = 0, iy = 0;
+    rpyFromRotation(lidarInit.R, ir, ip, iy);
+
+    LidarMatchResult lres;
+    if (matchScanToReference2D(refLidarMap_, curLidar, lidarInit.t.x, lidarInit.t.y, iy, 0.45f, 10, lres)) {
+      float pr = 0, pp = 0, py = 0;
+      rpyFromRotation(T_ref_cur_base_prior.R, pr, pp, py);
+      float priorDist = std::hypot(lres.dx - T_ref_cur_base_prior.t.x, lres.dy - T_ref_cur_base_prior.t.y);
+      float priorYawDiff = std::abs(wrapAngleDiff(lres.dyaw, py));
+      if (priorDist < 0.65f && priorYawDiff < 0.85f) {
+        lidarOk = true;
+        if (!rgbdOk) {
+          T_ref_cur_base.t = {lres.dx, lres.dy, T_ref_cur_base_prior.t.z};
+          T_ref_cur_base.R = rotationFromRPY(pr, pp, lres.dyaw);
+        } else {
+          float rr = 0, rp = 0, ry = 0;
+          rpyFromRotation(T_ref_cur_base.R, rr, rp, ry);
+          float disagreePos = std::hypot(lres.dx - T_ref_cur_base.t.x, lres.dy - T_ref_cur_base.t.y);
+          float disagreeYaw = std::abs(wrapAngleDiff(lres.dyaw, ry));
+          float wLidar = tr.usedVisual ? 0.55f : 0.75f;
+          if (!tr.usedVisual && (disagreePos > 0.15f || disagreeYaw > 0.20f)) {
+            wLidar = 0.90f;  // RGB-D ICP slid on blank/planar wall; trust 360° LiDAR
+          }
+          T_ref_cur_base.t.x += wLidar * (lres.dx - T_ref_cur_base.t.x);
+          T_ref_cur_base.t.y += wLidar * (lres.dy - T_ref_cur_base.t.y);
+          float fusedYaw = ry + wLidar * wrapAngleDiff(lres.dyaw, ry);
+          T_ref_cur_base.R = rotationFromRPY(rr, rp, fusedYaw);
+        }
+      }
+    }
+  } else if (hasLidar && refLidarMap_.empty()) {
+    // First LiDAR arrived after RGB-D init: seed reference map at current reference pose
+    downsampleScanForKeyframe(curLidar, refLidarMap_, 180);
+  }
+
   SE3 newWorldBase = lastKfPoseBase_ * T_ref_cur_base;
 
   float imuRoll = 0.0f, imuPitch = 0.0f;
@@ -372,16 +494,22 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
 
   lastFrameDeltaBase_ = T_world_base_.inverse() * newWorldBase;
   T_world_base_ = newWorldBase;
-  const bool trackedWell = (tr.usedVisual || tr.usedIcp);
+  const bool trackedWell = (rgbdOk || lidarOk);
   status_ = trackedWell ? TrackingStatus::Tracking : TrackingStatus::OdomFallback;
 
   if (backend_.shouldInsertKeyframe(T_world_base_)) {
     SE3 T_prevKf_cur = lastKfPoseBase_.inverse() * T_world_base_;
-    bool closed = backend_.addKeyframe(depth.stampSec, T_world_base_, T_prevKf_cur, curFrameScratch_.keypoints);
+    std::vector<LidarPoint2D> kfLidar;
+    if (hasLidar) downsampleScanForKeyframe(curLidar, kfLidar, 180);
+    bool closed = backend_.addKeyframe(
+        depth.stampSec, T_world_base_, T_prevKf_cur, curFrameScratch_.keypoints, kfLidar);
     if (closed) {
       T_world_base_ = backend_.currentRobotPose();
     }
     lastKfPoseBase_ = T_world_base_;
+    if (hasLidar || !refLidarMap_.empty()) {
+      backend_.buildLocalLidarMap(refLidarMap_, lastKfPoseBase_, 6);
+    }
     if (trackedWell) {
       backend_.fuseFrame(curFrameScratch_, T_world_base_ * T_base_cam_);
     }
@@ -434,11 +562,15 @@ bool VslamEngine::loadMap(const std::string& path) {
   depthQueue_.clear();
   odomBuffer_.clear();
   imuBuffer_.clear();
+  scanBuffer_.clear();
   refFrame_ = RgbdFrame{};
+  latestScan_ = LidarScan2D{};
+  hasLatestScan_ = false;
   hasRefFrame_ = false;
   hasPrevOdom_ = false;
   T_world_base_ = backend_.currentRobotPose();
   lastKfPoseBase_ = T_world_base_;
+  backend_.buildLocalLidarMap(refLidarMap_, lastKfPoseBase_, 6);
   lastFrameDeltaBase_ = SE3::identity();
   lastFrameStamp_ = 0.0;
   smoothedFps_ = 0.0f;

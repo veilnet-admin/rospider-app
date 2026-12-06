@@ -406,7 +406,7 @@ void testLoopClosurePoseGraphAndPersistence() {
   // Corrupt binary file with out-of-bounds edge index must be rejected cleanly
   {
     std::ofstream bf(badPath, std::ios::binary);
-    uint32_t magic = 0x4D565352u, ver = 2, kfCount = 1, kpCount = 0, edgeCount = 1;
+    uint32_t magic = 0x4D565352u, ver = 3, kfCount = 1, kpCount = 0, lidarCount = 0, edgeCount = 1;
     float vs = 0.03f;
     int loops = 0;
     double ts = 0.0;
@@ -425,6 +425,7 @@ void testLoopClosurePoseGraphAndPersistence() {
     bf.write(reinterpret_cast<const char*>(&id.t.y), 4);
     bf.write(reinterpret_cast<const char*>(&id.t.z), 4);
     bf.write(reinterpret_cast<const char*>(&kpCount), 4);
+    bf.write(reinterpret_cast<const char*>(&lidarCount), 4);
     bf.write(reinterpret_cast<const char*>(&edgeCount), 4);
     bf.write(reinterpret_cast<const char*>(&badFrom), 4);
     bf.write(reinterpret_cast<const char*>(&badTo), 4);
@@ -988,6 +989,121 @@ void testLaserScanAndImuGyroParsingAnd2dIcp() {
   std::printf("[PASS] testLaserScanAndImuGyroParsingAnd2dIcp\n");
 }
 
+void testLidarTrackingBlankWallAnd180LoopClosure() {
+  // 1. Featureless blank-wall tracking with noisy odom + IMU gyro + 2D LiDAR stays locked
+  VslamEngine eng;
+  VslamConfig cfg;
+  cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu", "/scan_raw"};
+  eng.configure(cfg);
+  eng.start();
+
+  SE3 T_bl{Mat3f::identity(), Vec3f{cfg.lidarX, cfg.lidarY, cfg.lidarZ}};
+
+  // Completely blank RGB + zero depth (RGB-D visual & ICP cannot lock)
+  std::vector<uint8_t> blankRgb(640 * 400 * 3, 128);
+  std::vector<uint8_t> emptyDepth(640 * 400 * 2, 0);
+
+  const float yawRate = 0.8f;  // rad/s
+  for (int i = 0; i < 6; ++i) {
+    double t = 10.0 + i * 0.1;
+    SE3 gt{rotationFromRPY(0, 0, i * 0.1f * yawRate), Vec3f{i * 0.08f, -i * 0.03f, 0.0f}};
+    // Deliberately slip/under-report wheel odom by 30%
+    SE3 noisyOdom{rotationFromRPY(0, 0, i * 0.05f * yawRate), Vec3f{i * 0.06f, -i * 0.02f, 0.0f}};
+    eng.ingestOdom({t, noisyOdom});
+    RosImu imu;
+    imu.stampSec = t;
+    imu.orientation = Quatf::fromMat3(gt.R);
+    imu.gyroZ = yawRate;
+    imu.hasGyro = true;
+    eng.ingestImu(imu);
+    eng.ingestLaserScan(renderSyntheticLaserScan(t, gt, T_bl));
+
+    RosImage rgb{t, 640, 400, 1920, "bgr8", blankRgb};
+    RosImage dep{t, 640, 400, 1280, "mono16", emptyDepth};
+    eng.ingestRgbImage(std::move(rgb));
+    eng.ingestDepthImage(std::move(dep));
+  }
+
+  VslamStats st = eng.getStats();
+  float gtX = 5 * 0.08f, gtY = -5 * 0.03f, gtYaw = 5 * 0.1f * yawRate;
+  float posErr = std::hypot(st.x - gtX, st.y - gtY);
+  float yawErrDeg = std::abs(wrapAngleDiff(st.yaw, gtYaw)) * 180.0f / 3.14159265f;
+  std::printf("[INFO] Blank-wall LiDAR+gyro tracking: status=%d posErr=%.4fm yawErr=%.2fdeg\n",
+              static_cast<int>(st.status), posErr, yawErrDeg);
+  CHECK(st.status == TrackingStatus::Tracking);
+  CHECK(posErr < 0.02f);
+  CHECK(yawErrDeg < 1.0f);
+
+  // 2. 180-degree reversed revisit loop closure purely via 2D LiDAR (0 visual keypoints!)
+  MapBackend backend(0.025f, 200000);
+  SE3 T_bc = SE3::opticalToBaseLink(cfg.camX, cfg.camY, cfg.camZ, 0, 0, 0);
+  backend.setCameraExtrinsic(T_bc);
+
+  // Build 13 ground-truth poses forming a loop back near origin facing 180 deg reversed,
+  // while feeding drifted odometry poses (+3 cm/step drift) into addKeyframe.
+  std::vector<SE3> gtPoses = {
+      {rotationFromRPY(0, 0, 0.0f), Vec3f{0.0f, 0.0f, 0.0f}},
+      {rotationFromRPY(0, 0, 0.0f), Vec3f{0.5f, 0.0f, 0.0f}},
+      {rotationFromRPY(0, 0, 0.0f), Vec3f{1.0f, 0.0f, 0.0f}},
+      {rotationFromRPY(0, 0, 0.4f), Vec3f{1.5f, 0.0f, 0.0f}},
+      {rotationFromRPY(0, 0, 1.57f), Vec3f{1.5f, -0.5f, 0.0f}},
+      {rotationFromRPY(0, 0, 1.57f), Vec3f{1.5f, -1.0f, 0.0f}},
+      {rotationFromRPY(0, 0, 3.14f), Vec3f{1.0f, -1.0f, 0.0f}},
+      {rotationFromRPY(0, 0, 3.14f), Vec3f{0.5f, -1.0f, 0.0f}},
+      {rotationFromRPY(0, 0, 3.14f), Vec3f{0.0f, -1.0f, 0.0f}},
+      {rotationFromRPY(0, 0, 2.35f), Vec3f{-0.5f, -0.8f, 0.0f}},
+      {rotationFromRPY(0, 0, 1.57f), Vec3f{-0.5f, -0.4f, 0.0f}},
+      {rotationFromRPY(0, 0, 3.14f), Vec3f{-0.2f, -0.1f, 0.0f}},
+      {rotationFromRPY(0, 0, 3.14f), Vec3f{0.1f, 0.05f, 0.0f}},  // 180 deg reversed right next to kf 0!
+  };
+
+  SE3 drifted = SE3::identity();
+  bool loopTriggered = false;
+  float driftBefore = 0.0f;
+  float driftAfter = 0.0f;
+  for (size_t i = 0; i < gtPoses.size(); ++i) {
+    SE3 step = SE3::identity();
+    if (i > 0) {
+      step = gtPoses[i - 1].inverse() * gtPoses[i];
+      // Inject systematic odom drift (+0.03m, +0.02m, +0.015rad per keyframe)
+      step.t.x += 0.03f;
+      step.t.y += 0.02f;
+      step.R = step.R * rotationFromRPY(0, 0, 0.015f);
+      drifted = drifted * step;
+    }
+    LidarScan2D ls;
+    CHECK(buildLidarScan2D(renderSyntheticLaserScan(static_cast<double>(i), gtPoses[i], T_bl), T_bl, 0.15f, 10.0f, ls));
+    std::vector<LidarPoint2D> down;
+    downsampleScanForKeyframe(ls, down, 180);
+    float preErr = (drifted.t - gtPoses[i].t).norm();
+    if (backend.addKeyframe(static_cast<double>(i), drifted, step, {}, down)) {
+      loopTriggered = true;
+      driftBefore = preErr;
+      drifted = backend.currentRobotPose();
+      driftAfter = (drifted.t - gtPoses[i].t).norm();
+    }
+  }
+
+  std::printf("[INFO] 180-deg LiDAR loop closure: triggered=%d loops=%d driftBefore=%.3fm -> driftAfter=%.4fm\n",
+              loopTriggered ? 1 : 0, backend.loopCount(), driftBefore, driftAfter);
+  CHECK(loopTriggered);
+  CHECK(backend.loopCount() >= 1);
+  CHECK(driftBefore > 0.10f);
+  CHECK(driftAfter < driftBefore * 0.25f);
+
+  // 3. v3 .rsvm save/load preserves keyframe LiDAR scans
+  auto tmpFile = (std::filesystem::temp_directory_path() / "vslam_v3_lidar.rsvm").string();
+  CHECK(backend.saveMapBinary(tmpFile));
+  MapBackend loaded;
+  CHECK(loaded.loadMapBinary(tmpFile));
+  CHECK(loaded.keyframes().size() == backend.keyframes().size());
+  CHECK(loaded.keyframes()[0].lidarPts.size() == backend.keyframes()[0].lidarPts.size());
+  CHECK(loaded.keyframes()[0].lidarPts.size() >= 100);
+  std::filesystem::remove(tmpFile);
+
+  std::printf("[PASS] testLidarTrackingBlankWallAnd180LoopClosure\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1000,6 +1116,7 @@ int main() {
   testDefaultCapAndAutoCompaction();
   testIncrementalStaticActiveSnapshots();
   testLaserScanAndImuGyroParsingAnd2dIcp();
+  testLidarTrackingBlankWallAnd180LoopClosure();
   std::printf("ALL VSLAM C++ UNIT TESTS PASSED!\n");
   return 0;
 }
