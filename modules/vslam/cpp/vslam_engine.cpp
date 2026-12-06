@@ -58,12 +58,19 @@ void VslamEngine::configure(const VslamConfig& cfg) {
   cfg_ = cfg;
   if (!std::isfinite(cfg_.minDepthM) || cfg_.minDepthM < 0.05f) cfg_.minDepthM = 0.15f;
   if (!std::isfinite(cfg_.maxDepthM) || cfg_.maxDepthM <= cfg_.minDepthM) cfg_.maxDepthM = 4.0f;
+  if (!std::isfinite(cfg_.minLidarM) || cfg_.minLidarM < 0.05f) cfg_.minLidarM = 0.15f;
+  if (!std::isfinite(cfg_.maxLidarM) || cfg_.maxLidarM <= cfg_.minLidarM) cfg_.maxLidarM = 10.0f;
   if (cfg.defaultIntrinsics.fx > 1.0f && cfg.defaultIntrinsics.fy > 1.0f) {
     fullK_ = cfg.defaultIntrinsics;
   }
   if (std::isfinite(cfg.camX) && std::isfinite(cfg.camY) && std::isfinite(cfg.camZ) &&
       std::isfinite(cfg.camRoll) && std::isfinite(cfg.camPitch) && std::isfinite(cfg.camYaw)) {
     T_base_cam_ = SE3::opticalToBaseLink(cfg.camX, cfg.camY, cfg.camZ, cfg.camRoll, cfg.camPitch, cfg.camYaw);
+  }
+  if (std::isfinite(cfg.lidarX) && std::isfinite(cfg.lidarY) && std::isfinite(cfg.lidarZ) &&
+      std::isfinite(cfg.lidarRoll) && std::isfinite(cfg.lidarPitch) && std::isfinite(cfg.lidarYaw)) {
+    T_base_lidar_ = {rotationFromRPY(cfg.lidarRoll, cfg.lidarPitch, cfg.lidarYaw),
+                     Vec3f{cfg.lidarX, cfg.lidarY, cfg.lidarZ}};
   }
   if (backend_.keyframes().empty() && backend_.totalVoxels() == 0) {
     backend_.setVoxelConfig(cfg_.voxelSizeM, static_cast<size_t>(std::max(1000, cfg_.maxVoxels)));

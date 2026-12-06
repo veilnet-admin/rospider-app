@@ -25,6 +25,10 @@ struct VslamConfig {
   int maxVoxels = static_cast<int>(MapBackend::kDefaultMaxVoxels);
   float camX = 0.0574f, camY = 0.0001f, camZ = 0.1199f;
   float camRoll = 0.0f, camPitch = 0.0f, camYaw = 0.0f;
+  float minLidarM = 0.15f;
+  float maxLidarM = 10.0f;
+  float lidarX = 0.0115f, lidarY = 0.0001f, lidarZ = 0.1644f;
+  float lidarRoll = 0.0f, lidarPitch = 0.0f, lidarYaw = 0.0f;
   Intrinsics defaultIntrinsics{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
 };
 
@@ -83,6 +87,7 @@ class VslamEngine {
   TopicNames topics_{};
   VslamConfig cfg_{};
   SE3 T_base_cam_ = SE3::identity();
+  SE3 T_base_lidar_ = SE3::identity();
   Intrinsics fullK_{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
   bool running_ = false;
   bool hasRefFrame_ = false;

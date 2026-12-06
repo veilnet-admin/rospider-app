@@ -16,6 +16,7 @@ object VslamNative {
     depthInfoTopic: String,
     odomTopic: String,
     imuTopic: String,
+    scanTopic: String,
     minDepthM: Float,
     maxDepthM: Float,
     camX: Float,
@@ -24,6 +25,14 @@ object VslamNative {
     camRoll: Float,
     camPitch: Float,
     camYaw: Float,
+    minLidarM: Float,
+    maxLidarM: Float,
+    lidarX: Float,
+    lidarY: Float,
+    lidarZ: Float,
+    lidarRoll: Float,
+    lidarPitch: Float,
+    lidarYaw: Float,
   )
 
   @JvmStatic external fun nativeStart(handle: Long)

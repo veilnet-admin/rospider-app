@@ -53,6 +53,7 @@ struct TopicNames {
   std::string depthInfo;
   std::string odom;
   std::string imu;
+  std::string scan;
 };
 
 struct ParsedMessage {

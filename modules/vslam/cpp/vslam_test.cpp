@@ -181,7 +181,7 @@ void testMath3d() {
 
 void testCborAndJsonParsing() {
   TopicNames topics{"/depth_cam/rgb0/image_raw", "/depth_cam/depth0/image_raw",
-                    "/depth_cam/rgb0/camera_info", "/depth_cam/depth0/camera_info", "/odom", "/imu"};
+                    "/depth_cam/rgb0/camera_info", "/depth_cam/depth0/camera_info", "/odom", "/imu", "/scan_raw"};
 
   CborWriter cw;
   cw.map(3);
@@ -392,7 +392,7 @@ void testLoopClosurePoseGraphAndPersistence() {
 void testEngineEndToEndAndResumeAfterLoad() {
   VslamEngine eng;
   VslamConfig cfg;
-  cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu"};
+  cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu", "/scan"};
   eng.configure(cfg);
   eng.start();
 
@@ -770,7 +770,7 @@ void testIncrementalStaticActiveSnapshots() {
   {
     VslamEngine eng;
     VslamConfig cfg;
-    cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu"};
+    cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu", "/scan"};
     eng.configure(cfg);
     eng.start();
     RosImage rgbImg{1.0, 640, 400, 1920, "bgr8", bgrA};

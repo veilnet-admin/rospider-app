@@ -28,6 +28,7 @@ export type VslamStartConfig = {
   depthInfoTopic: string
   odomTopic: string
   imuTopic: string
+  scanTopic: string
   minDepthM: number
   maxDepthM: number
   camX: number
@@ -36,6 +37,14 @@ export type VslamStartConfig = {
   camRoll: number
   camPitch: number
   camYaw: number
+  minLidarM: number
+  maxLidarM: number
+  lidarX: number
+  lidarY: number
+  lidarZ: number
+  lidarRoll: number
+  lidarPitch: number
+  lidarYaw: number
 }
 
 export type SavedMapMeta = {

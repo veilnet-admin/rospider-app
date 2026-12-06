@@ -143,6 +143,10 @@ describe('VslamController', () => {
       depthInfoTopic: '/depth_cam/depth0/camera_info',
       odomTopic: '/odom',
       imuTopic: '/imu',
+      scanTopic: '/scan_raw',
+      minLidarM: 0.15,
+      maxLidarM: 10.0,
+      lidarZ: 0.1644,
     })
     expect(buildVslamConfig(SPIDER_ENTRY, PROFILES.spider)).toMatchObject({
       robotId: 'spider-1',
@@ -152,6 +156,10 @@ describe('VslamController', () => {
       depthTopic: '/depth_cam/depth/image_raw',
       rgbInfoTopic: '/depth_cam/rgb/camera_info',
       depthInfoTopic: '/depth_cam/depth/camera_info',
+      scanTopic: '/scan',
+      minLidarM: 0.15,
+      maxLidarM: 10.0,
+      lidarZ: 0.19,
     })
   })
 

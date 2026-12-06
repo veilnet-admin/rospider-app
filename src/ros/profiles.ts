@@ -30,6 +30,10 @@ export type VslamProfile = {
   depthRangeM: { min: number; max: number }
   // static transform from base_footprint to camera_link (x forward, y left, z up in m; rpy in rad)
   cameraMount: { x: number; y: number; z: number; roll: number; pitch: number; yaw: number }
+  // valid 2D LiDAR range in metres (filters self-hits and max range noise)
+  lidarRangeM: { min: number; max: number }
+  // static transform from base_footprint to lidar_frame (x forward, y left, z up in m; rpy in rad)
+  lidarMount: { x: number; y: number; z: number; roll: number; pitch: number; yaw: number }
 }
 
 export type Profile = {
@@ -99,6 +103,8 @@ export const PROFILES: Record<RobotType, Profile> = {
       imuTopic: '/imu',
       depthRangeM: { min: 0.15, max: 4.0 },
       cameraMount: { x: 0.09, y: 0, z: 0.14, roll: 0, pitch: 0, yaw: 0 },
+      lidarRangeM: { min: 0.15, max: 10.0 },
+      lidarMount: { x: 0, y: 0, z: 0.19, roll: 0, pitch: 0, yaw: 0 },
     },
     scanTopic: '/scan',
     batteryTopic: '/ros_robot_controller/battery',
@@ -170,6 +176,9 @@ export const PROFILES: Record<RobotType, Profile> = {
       depthRangeM: { min: 0.15, max: 4.0 },
       // base_footprint -> base_link (0, 0, 0.028) + base_link -> camera_link0 (0.0574, 0.0001, 0.0919)
       cameraMount: { x: 0.0574, y: 0.0001, z: 0.1199, roll: 0, pitch: 0, yaw: 0 },
+      lidarRangeM: { min: 0.15, max: 10.0 },
+      // base_footprint -> base_link (0, 0, 0.028) + base_link -> lidar_frame (0.0115, 0.0001, 0.1364)
+      lidarMount: { x: 0.0115, y: 0.0001, z: 0.1644, roll: 0, pitch: 0, yaw: 0 },
     },
     // its startup renames the LiDAR driver's /scan to /scan_raw
     scanTopic: '/scan_raw',

@@ -55,6 +55,7 @@ JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeConfigure(
     jstring depthInfoTopic,
     jstring odomTopic,
     jstring imuTopic,
+    jstring scanTopic,
     jfloat minDepthM,
     jfloat maxDepthM,
     jfloat camX,
@@ -62,7 +63,15 @@ JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeConfigure(
     jfloat camZ,
     jfloat camRoll,
     jfloat camPitch,
-    jfloat camYaw) {
+    jfloat camYaw,
+    jfloat minLidarM,
+    jfloat maxLidarM,
+    jfloat lidarX,
+    jfloat lidarY,
+    jfloat lidarZ,
+    jfloat lidarRoll,
+    jfloat lidarPitch,
+    jfloat lidarYaw) {
   try {
     auto* eng = fromHandle(handle);
     if (!eng) return;
@@ -73,6 +82,7 @@ JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeConfigure(
     cfg.topics.depthInfo = toStdString(env, depthInfoTopic);
     cfg.topics.odom = toStdString(env, odomTopic);
     cfg.topics.imu = toStdString(env, imuTopic);
+    cfg.topics.scan = toStdString(env, scanTopic);
     cfg.minDepthM = std::isfinite(minDepthM) && minDepthM > 0.05f ? minDepthM : 0.15f;
     cfg.maxDepthM = std::isfinite(maxDepthM) && maxDepthM > cfg.minDepthM ? maxDepthM : 4.0f;
     cfg.camX = std::isfinite(camX) ? camX : 0.0574f;
@@ -81,6 +91,14 @@ JNIEXPORT void JNICALL Java_org_veilnet_vslam_VslamNative_nativeConfigure(
     cfg.camRoll = std::isfinite(camRoll) ? camRoll : 0.0f;
     cfg.camPitch = std::isfinite(camPitch) ? camPitch : 0.0f;
     cfg.camYaw = std::isfinite(camYaw) ? camYaw : 0.0f;
+    cfg.minLidarM = std::isfinite(minLidarM) && minLidarM > 0.05f ? minLidarM : 0.15f;
+    cfg.maxLidarM = std::isfinite(maxLidarM) && maxLidarM > cfg.minLidarM ? maxLidarM : 10.0f;
+    cfg.lidarX = std::isfinite(lidarX) ? lidarX : 0.0115f;
+    cfg.lidarY = std::isfinite(lidarY) ? lidarY : 0.0001f;
+    cfg.lidarZ = std::isfinite(lidarZ) ? lidarZ : 0.1644f;
+    cfg.lidarRoll = std::isfinite(lidarRoll) ? lidarRoll : 0.0f;
+    cfg.lidarPitch = std::isfinite(lidarPitch) ? lidarPitch : 0.0f;
+    cfg.lidarYaw = std::isfinite(lidarYaw) ? lidarYaw : 0.0f;
     eng->configure(cfg);
   } catch (...) {
   }
