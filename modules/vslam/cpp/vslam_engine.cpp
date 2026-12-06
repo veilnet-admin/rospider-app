@@ -27,7 +27,7 @@ const T* findNearestSample(const std::deque<T>& buf, double stampSec, double max
 
 }  // namespace
 
-VslamEngine::VslamEngine() : backend_(0.025f, 400000) {}
+VslamEngine::VslamEngine() : backend_(0.025f, MapBackend::kDefaultMaxVoxels) {}
 
 void VslamEngine::publishStatsLocked() {
   VslamStats s;

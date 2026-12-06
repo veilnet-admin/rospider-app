@@ -544,6 +544,71 @@ void testSubmapNoisePruningAndDeduplication() {
   std::printf("[PASS] testSubmapNoisePruningAndDeduplication\n");
 }
 
+void testDefaultCapAndAutoCompaction() {
+  // Default budget is 2,000,000 voxels at 2.5 cm resolution
+  VslamConfig defaultCfg;
+  CHECK(std::abs(defaultCfg.voxelSizeM - 0.025f) < 1e-6f);
+  CHECK(defaultCfg.maxVoxels == 2000000);
+  MapBackend defaultBackend;
+  CHECK(std::abs(defaultBackend.voxelSizeM() - 0.025f) < 1e-6f);
+  CHECK(defaultBackend.maxVoxels() == 2000000);
+
+  // Small budget forces compaction when moving from region A (x~0..2.4m) to new region B (x~5..7.4m)
+  MapBackend backend(0.025f, 5000);
+  SE3 T_bc = SE3::opticalToBaseLink(0.0574f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f);
+  backend.setCameraExtrinsic(T_bc);
+
+  Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
+  std::vector<uint8_t> bgrA, dA;
+  renderSyntheticRgbd(T_bc, fullK, bgrA, dA);
+  RgbdFrame fA;
+  CHECK(buildRgbdFrame(1.0, bgrA.data(), 640 * 3, 640, 400, true, dA.data(), 640 * 2, fullK, 0.15f, 4.0f, fA));
+
+  // Region A at origin
+  backend.addKeyframe(1.0, SE3::identity(), SE3::identity(), {});
+  backend.fuseFrame(fA, T_bc);
+  backend.fuseFrame(fA, T_bc);
+  CHECK(backend.totalVoxels() <= 5000);
+
+  // Move to a brand-new region B at x = 6.0m (same synthetic frame fused in world frame at x+6m)
+  SE3 poseB{Mat3f::identity(), Vec3f{6.0f, 0.0f, 0.0f}};
+  backend.addKeyframe(2.0, poseB, poseB, {});
+  backend.fuseFrame(fA, poseB * T_bc);
+  backend.fuseFrame(fA, poseB * T_bc);
+
+  // Budget must stay respected, voxel size stepped up, and BOTH region A and new region B must be present
+  CHECK(backend.totalVoxels() <= 5000);
+  CHECK(backend.voxelSizeM() > 0.025f);
+  RenderSnapshot snap;
+  backend.extractRenderSnapshot(snap, 2);
+  int countA = 0, countB = 0;
+  for (int i = 0; i < snap.numVoxels; ++i) {
+    float x = snap.positions[static_cast<size_t>(i) * 3 + 0];
+    if (x < 3.0f) ++countA;
+    if (x > 5.5f) ++countB;
+  }
+  std::printf("[INFO] Auto-compaction under 5k cap: voxelSize=%.3fm total=%zu render=%d regionA=%d regionB=%d\n",
+              backend.voxelSizeM(), backend.totalVoxels(), snap.numVoxels, countA, countB);
+  CHECK(countA > 200);
+  CHECK(countB > 200);
+
+  // Save/load round-trip preserves compacted map and voxel size cleanly
+  auto tmpFile = (std::filesystem::temp_directory_path() / "vslam_compact_test.rsvm").string();
+  CHECK(backend.saveMapBinary(tmpFile));
+  MapBackend loaded(0.025f, 2000000);
+  CHECK(loaded.loadMapBinary(tmpFile));
+  CHECK(loaded.totalVoxels() == backend.totalVoxels());
+  CHECK(std::abs(loaded.voxelSizeM() - backend.voxelSizeM()) < 1e-5f);
+  std::filesystem::remove(tmpFile);
+
+  // Reset restores initial 2.5 cm resolution
+  backend.reset();
+  CHECK(std::abs(backend.voxelSizeM() - 0.025f) < 1e-6f);
+  CHECK(backend.totalVoxels() == 0);
+
+  std::printf("[PASS] testDefaultCapAndAutoCompaction\n");
+}
+
 }  // namespace
 
 int main() {
@@ -553,6 +618,7 @@ int main() {
   testLoopClosurePoseGraphAndPersistence();
   testEngineEndToEndAndResumeAfterLoad();
   testSubmapNoisePruningAndDeduplication();
+  testDefaultCapAndAutoCompaction();
   std::printf("ALL VSLAM C++ UNIT TESTS PASSED!\n");
   return 0;
 }

@@ -69,7 +69,8 @@ struct RenderSnapshot {
 
 class MapBackend {
  public:
-  explicit MapBackend(float voxelSizeM = 0.025f, size_t maxVoxels = 400000);
+  static constexpr size_t kDefaultMaxVoxels = 2000000;
+  explicit MapBackend(float voxelSizeM = 0.025f, size_t maxVoxels = kDefaultMaxVoxels);
 
   void reset();
   void setVoxelConfig(float voxelSizeM, size_t maxVoxels);
@@ -99,6 +100,8 @@ class MapBackend {
   const std::vector<Keyframe>& keyframes() const { return keyframes_; }
   const std::vector<PoseGraphEdge>& edges() const { return edges_; }
   size_t totalVoxels() const;
+  float voxelSizeM() const { return voxelSizeM_; }
+  size_t maxVoxels() const { return maxVoxels_; }
   int loopCount() const { return loopCount_; }
   uint64_t mapVersion() const { return version_; }
   SE3 currentRobotPose() const { return currentBasePose_; }
@@ -107,10 +110,13 @@ class MapBackend {
   bool tryDetectLoopClosure(int curKfIdx);
   void syncSubmapPoses();
   void sealActiveSubmap();
+  void deduplicateAllSubmaps();
+  size_t compactToMakeRoom();
 
-  float voxelSizeM_;
-  float invVoxelSize_;
-  size_t maxVoxels_;
+  float initialVoxelSizeM_ = 0.025f;
+  float voxelSizeM_ = 0.025f;
+  float invVoxelSize_ = 40.0f;
+  size_t maxVoxels_ = kDefaultMaxVoxels;
   SE3 T_base_cam_ = SE3::identity();
   SE3 currentBasePose_ = SE3::identity();
 
