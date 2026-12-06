@@ -399,6 +399,16 @@ bool VslamEngine::getRenderSnapshotIfChanged(uint64_t lastVersion, RenderSnapsho
   return true;
 }
 
+bool VslamEngine::getIncrementalRenderSnapshotIfChanged(
+    uint64_t lastVersion, uint64_t lastStaticVersion, RenderSnapshot& out) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (backend_.mapVersion() == lastVersion && backend_.staticMapVersion() == lastStaticVersion) {
+    return false;
+  }
+  backend_.extractIncrementalRenderSnapshot(lastStaticVersion, out, 2);
+  return true;
+}
+
 void VslamEngine::getRenderSnapshot(RenderSnapshot& out) const {
   std::lock_guard<std::mutex> lock(mutex_);
   backend_.extractRenderSnapshot(out, 2);

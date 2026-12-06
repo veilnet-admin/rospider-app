@@ -175,8 +175,8 @@ class VslamRobotSession(val robotId: String) {
 
   fun getStats(): FloatArray = withNativeHandle(FloatArray(11)) { h -> VslamNative.nativeGetStats(h) }
 
-  fun getRenderSnapshot(lastVersion: Long): ByteArray? =
-    withNativeHandle(null) { h -> VslamNative.nativeGetRenderSnapshot(h, lastVersion) }
+  fun getRenderSnapshot(lastVersion: Long, lastStaticVersion: Long): ByteArray? =
+    withNativeHandle(null) { h -> VslamNative.nativeGetRenderSnapshot(h, lastVersion, lastStaticVersion) }
 
   fun saveMap(path: String): Boolean =
     withNativeHandle(false) { h -> VslamNative.nativeSaveMap(h, path) }

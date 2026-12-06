@@ -61,6 +61,8 @@ class VslamEngine {
   // Lock-free against heavy tracking/disk I/O (reads cached stats under micro-mutex).
   VslamStats getStats() const;
   bool getRenderSnapshotIfChanged(uint64_t lastVersion, RenderSnapshot& out) const;
+  bool getIncrementalRenderSnapshotIfChanged(
+      uint64_t lastVersion, uint64_t lastStaticVersion, RenderSnapshot& out) const;
   void getRenderSnapshot(RenderSnapshot& out) const;
 
   bool saveMap(const std::string& path) const;

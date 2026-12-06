@@ -32,7 +32,7 @@ object VslamNative {
   @JvmStatic external fun nativeIngestCbor(handle: Long, data: ByteArray, length: Int)
   @JvmStatic external fun nativeIngestJson(handle: Long, json: String)
   @JvmStatic external fun nativeGetStats(handle: Long): FloatArray
-  @JvmStatic external fun nativeGetRenderSnapshot(handle: Long, lastVersion: Long): ByteArray?
+  @JvmStatic external fun nativeGetRenderSnapshot(handle: Long, lastVersion: Long, lastStaticVersion: Long): ByteArray?
   @JvmStatic external fun nativeSaveMap(handle: Long, path: String): Boolean
   @JvmStatic external fun nativeLoadMap(handle: Long, path: String): Boolean
   @JvmStatic external fun nativeExportPly(handle: Long, path: String): Boolean

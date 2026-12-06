@@ -609,6 +609,106 @@ void testDefaultCapAndAutoCompaction() {
   std::printf("[PASS] testDefaultCapAndAutoCompaction\n");
 }
 
+void testIncrementalStaticActiveSnapshots() {
+  MapBackend backend(0.025f, 5000);
+  SE3 T_bc = SE3::opticalToBaseLink(0.0574f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f);
+  backend.setCameraExtrinsic(T_bc);
+
+  Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
+  std::vector<uint8_t> bgrA, dA;
+  renderSyntheticRgbd(T_bc, fullK, bgrA, dA);
+  RgbdFrame fA;
+  CHECK(buildRgbdFrame(1.0, bgrA.data(), 640 * 3, 640, 400, true, dA.data(), 640 * 2, fullK, 0.15f, 4.0f, fA));
+
+  // Initial keyframe + fusion inside submap 0 must NOT bump staticVersion during normal fuseFrame
+  backend.addKeyframe(1.0, SE3::identity(), SE3::identity(), {});
+  uint64_t sVer0 = backend.staticMapVersion();
+  backend.fuseFrame(fA, T_bc);
+  // Compaction ran under 5k cap here only if fA > 5000; test normal non-compacting fuse with a larger cap
+  MapBackend smooth(0.025f, 200000);
+  smooth.setCameraExtrinsic(T_bc);
+  smooth.addKeyframe(1.0, SE3::identity(), SE3::identity(), {});
+  uint64_t svInit = smooth.staticMapVersion();
+  uint64_t vInit = smooth.mapVersion();
+  smooth.fuseFrame(fA, T_bc);
+  smooth.fuseFrame(fA, T_bc);
+  CHECK(smooth.mapVersion() > vInit);
+  CHECK(smooth.staticMapVersion() == svInit);
+
+  // First incremental snapshot sees staticVersion changed from 0 -> svInit (0 static points, all points active)
+  RenderSnapshot inc1;
+  smooth.extractIncrementalRenderSnapshot(0, inc1, 2);
+  CHECK(inc1.hasStaticData);
+  CHECK(inc1.numStaticVoxels == 0);
+  CHECK(inc1.numVoxels > 500);
+
+  // Subsequent normal fuseFrame keeps staticVersion unchanged -> hasStaticData == false
+  smooth.fuseFrame(fA, T_bc);
+  RenderSnapshot inc2;
+  smooth.extractIncrementalRenderSnapshot(inc1.staticVersion, inc2, 2);
+  CHECK(!inc2.hasStaticData);
+  CHECK(inc2.staticPositions.empty());
+  CHECK(inc2.numStaticVoxels == 0);
+  CHECK(inc2.numVoxels > 500);
+
+  // Sealing submap 0 at keyframe 12 MUST bump staticVersion and move submap 0 points into static cloud
+  SE3 cur = SE3::identity();
+  for (int i = 1; i <= 12; ++i) {
+    SE3 step{rotationFromRPY(0, 0, 0.02f), Vec3f{0.05f, 0.0f, 0.0f}};
+    cur = cur * step;
+    smooth.addKeyframe(1.0 + i * 0.1, cur, step, {});
+  }
+  CHECK(smooth.staticMapVersion() > svInit);
+  RenderSnapshot incSeal;
+  smooth.extractIncrementalRenderSnapshot(inc2.staticVersion, incSeal, 2);
+  CHECK(incSeal.hasStaticData);
+  CHECK(incSeal.numStaticVoxels > 500);
+  CHECK(incSeal.numVoxels == 0);
+
+  // Fusing in active submap 1 leaves staticVersion unchanged and only populates active points
+  uint64_t svAfterSeal = incSeal.staticVersion;
+  SE3 poseNew{Mat3f::identity(), Vec3f{3.0f, 0.0f, 0.0f}};
+  smooth.fuseFrame(fA, poseNew * T_bc);
+  smooth.fuseFrame(fA, poseNew * T_bc);
+  CHECK(smooth.staticMapVersion() == svAfterSeal);
+  RenderSnapshot incActive;
+  smooth.extractIncrementalRenderSnapshot(svAfterSeal, incActive, 2);
+  CHECK(!incActive.hasStaticData);
+  CHECK(incActive.numVoxels > 500);
+
+  // Total points across static + active equals full extractRenderSnapshot
+  RenderSnapshot fullSnap;
+  smooth.extractRenderSnapshot(fullSnap, 2);
+  CHECK(incSeal.numStaticVoxels + incActive.numVoxels == fullSnap.numVoxels);
+
+  // Loop closure pose-graph optimization MUST bump staticVersion
+  smooth.addLoopEdge(0, 12, SE3::identity());
+  smooth.optimizePoseGraph(8);
+  CHECK(smooth.staticMapVersion() > svAfterSeal);
+
+  // Compaction MUST bump staticVersion (tested on `backend` with 5k cap)
+  CHECK(backend.staticMapVersion() > sVer0);
+
+  // Save/load and reset MUST bump staticVersion
+  auto tmpFile = (std::filesystem::temp_directory_path() / "vslam_split_test.rsvm").string();
+  CHECK(smooth.saveMapBinary(tmpFile));
+  uint64_t svBeforeLoad = smooth.staticMapVersion();
+  CHECK(smooth.loadMapBinary(tmpFile));
+  CHECK(smooth.staticMapVersion() > svBeforeLoad);
+  std::filesystem::remove(tmpFile);
+
+  uint64_t svBeforeReset = smooth.staticMapVersion();
+  smooth.reset();
+  CHECK(smooth.staticMapVersion() > svBeforeReset);
+  RenderSnapshot incReset;
+  smooth.extractIncrementalRenderSnapshot(svBeforeReset, incReset, 2);
+  CHECK(incReset.hasStaticData);
+  CHECK(incReset.numStaticVoxels == 0);
+  CHECK(incReset.numVoxels == 0);
+
+  std::printf("[PASS] testIncrementalStaticActiveSnapshots\n");
+}
+
 }  // namespace
 
 int main() {
@@ -619,6 +719,7 @@ int main() {
   testEngineEndToEndAndResumeAfterLoad();
   testSubmapNoisePruningAndDeduplication();
   testDefaultCapAndAutoCompaction();
+  testIncrementalStaticActiveSnapshots();
   std::printf("ALL VSLAM C++ UNIT TESTS PASSED!\n");
   return 0;
 }

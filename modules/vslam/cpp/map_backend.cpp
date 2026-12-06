@@ -147,6 +147,7 @@ void MapBackend::reset() {
   loopCount_ = 0;
   lastLoopKfIdx_ = -1000;
   ++version_;
+  ++staticVersion_;
 }
 
 void MapBackend::setCameraExtrinsic(const SE3& T_base_cam) {
@@ -415,10 +416,12 @@ void MapBackend::syncSubmapPoses() {
       sm.T_world_submap = keyframes_[sm.anchorKfIdx].T_world_base;
     }
   }
+  ++staticVersion_;
 }
 
 void MapBackend::sealActiveSubmap() {
   if (submaps_.empty()) return;
+  ++staticVersion_;
   Submap& cur = submaps_.back();
 
   // 1. Prune single-hit noise speckles (already hidden by minWeight=2 renderer/PLY filter)
@@ -589,6 +592,7 @@ size_t MapBackend::compactToMakeRoom() {
     curTotal = totalVoxels();
   }
 
+  ++staticVersion_;
   return curTotal;
 }
 
@@ -672,12 +676,71 @@ size_t MapBackend::totalVoxels() const {
   return total;
 }
 
-void MapBackend::extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight) const {
-  out.version = version_;
-  out.positions.clear();
-  out.colors.clear();
+namespace {
+
+int appendSubmapPoints(
+    const Submap& sm,
+    uint16_t minWeight,
+    std::vector<float>& positions,
+    std::vector<uint8_t>& colors) {
+  const SE3& T = sm.T_world_submap;
+  int count = 0;
+  for (const auto& kv : sm.voxels) {
+    const Voxel& v = kv.second;
+    if (v.weight < minWeight) continue;
+    Vec3f pw = T.transform({v.x, v.y, v.z});
+    positions.push_back(pw.x);
+    positions.push_back(pw.y);
+    positions.push_back(pw.z);
+    colors.push_back(static_cast<uint8_t>(std::clamp(v.r, 0.0f, 255.0f)));
+    colors.push_back(static_cast<uint8_t>(std::clamp(v.g, 0.0f, 255.0f)));
+    colors.push_back(static_cast<uint8_t>(std::clamp(v.b, 0.0f, 255.0f)));
+    colors.push_back(255);
+    ++count;
+  }
+  return count;
+}
+
+void fillTrajectoryAndLoops(
+    const std::vector<Keyframe>& keyframes,
+    const std::vector<PoseGraphEdge>& edges,
+    const SE3& currentBasePose,
+    int loopCount,
+    RenderSnapshot& out) {
   out.trajectory.clear();
   out.loopLines.clear();
+  out.trajectory.reserve(keyframes.size() * 3);
+  for (const auto& kf : keyframes) {
+    out.trajectory.push_back(kf.T_world_base.t.x);
+    out.trajectory.push_back(kf.T_world_base.t.y);
+    out.trajectory.push_back(kf.T_world_base.t.z + 0.08f);
+  }
+
+  const int nKf = static_cast<int>(keyframes.size());
+  for (const auto& e : edges) {
+    if (!e.isLoop || e.fromIdx < 0 || e.fromIdx >= nKf || e.toIdx < 0 || e.toIdx >= nKf) continue;
+    const Vec3f& a = keyframes[e.fromIdx].T_world_base.t;
+    const Vec3f& b = keyframes[e.toIdx].T_world_base.t;
+    out.loopLines.push_back(a.x); out.loopLines.push_back(a.y); out.loopLines.push_back(a.z + 0.10f);
+    out.loopLines.push_back(b.x); out.loopLines.push_back(b.y); out.loopLines.push_back(b.z + 0.10f);
+  }
+
+  out.robotPose = currentBasePose;
+  out.numKeyframes = nKf;
+  out.numLoops = loopCount;
+}
+
+}  // namespace
+
+void MapBackend::extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight) const {
+  out.version = version_;
+  out.staticVersion = staticVersion_;
+  out.hasStaticData = false;
+  out.staticPositions.clear();
+  out.staticColors.clear();
+  out.numStaticVoxels = 0;
+  out.positions.clear();
+  out.colors.clear();
 
   uint16_t effectiveMinWeight = (keyframes_.size() <= 1) ? 1 : minWeight;
 
@@ -687,42 +750,47 @@ void MapBackend::extractRenderSnapshot(RenderSnapshot& out, uint16_t minWeight) 
 
   int count = 0;
   for (const auto& sm : submaps_) {
-    const SE3& T = sm.T_world_submap;
-    for (const auto& kv : sm.voxels) {
-      const Voxel& v = kv.second;
-      if (v.weight < effectiveMinWeight) continue;
-      Vec3f pw = T.transform({v.x, v.y, v.z});
-      out.positions.push_back(pw.x);
-      out.positions.push_back(pw.y);
-      out.positions.push_back(pw.z);
-      out.colors.push_back(static_cast<uint8_t>(std::clamp(v.r, 0.0f, 255.0f)));
-      out.colors.push_back(static_cast<uint8_t>(std::clamp(v.g, 0.0f, 255.0f)));
-      out.colors.push_back(static_cast<uint8_t>(std::clamp(v.b, 0.0f, 255.0f)));
-      out.colors.push_back(255);
-      ++count;
-    }
+    count += appendSubmapPoints(sm, effectiveMinWeight, out.positions, out.colors);
   }
 
-  out.trajectory.reserve(keyframes_.size() * 3);
-  for (const auto& kf : keyframes_) {
-    out.trajectory.push_back(kf.T_world_base.t.x);
-    out.trajectory.push_back(kf.T_world_base.t.y);
-    out.trajectory.push_back(kf.T_world_base.t.z + 0.08f);
-  }
-
-  const int nKf = static_cast<int>(keyframes_.size());
-  for (const auto& e : edges_) {
-    if (!e.isLoop || e.fromIdx < 0 || e.fromIdx >= nKf || e.toIdx < 0 || e.toIdx >= nKf) continue;
-    const Vec3f& a = keyframes_[e.fromIdx].T_world_base.t;
-    const Vec3f& b = keyframes_[e.toIdx].T_world_base.t;
-    out.loopLines.push_back(a.x); out.loopLines.push_back(a.y); out.loopLines.push_back(a.z + 0.10f);
-    out.loopLines.push_back(b.x); out.loopLines.push_back(b.y); out.loopLines.push_back(b.z + 0.10f);
-  }
-
-  out.robotPose = currentBasePose_;
   out.numVoxels = count;
-  out.numKeyframes = nKf;
-  out.numLoops = loopCount_;
+  fillTrajectoryAndLoops(keyframes_, edges_, currentBasePose_, loopCount_, out);
+}
+
+void MapBackend::extractIncrementalRenderSnapshot(
+    uint64_t lastStaticVersion, RenderSnapshot& out, uint16_t minWeight) const {
+  out.version = version_;
+  out.staticVersion = staticVersion_;
+  out.hasStaticData = (staticVersion_ != lastStaticVersion);
+  out.staticPositions.clear();
+  out.staticColors.clear();
+  out.numStaticVoxels = 0;
+  out.positions.clear();
+  out.colors.clear();
+  out.numVoxels = 0;
+
+  uint16_t effectiveMinWeight = (keyframes_.size() <= 1) ? 1 : minWeight;
+
+  if (out.hasStaticData && submaps_.size() >= 2) {
+    size_t estStatic = 0;
+    for (size_t i = 0; i + 1 < submaps_.size(); ++i) estStatic += submaps_[i].voxels.size();
+    out.staticPositions.reserve(estStatic * 3);
+    out.staticColors.reserve(estStatic * 4);
+    int staticCount = 0;
+    for (size_t i = 0; i + 1 < submaps_.size(); ++i) {
+      staticCount += appendSubmapPoints(submaps_[i], effectiveMinWeight, out.staticPositions, out.staticColors);
+    }
+    out.numStaticVoxels = staticCount;
+  }
+
+  if (!submaps_.empty()) {
+    const Submap& active = submaps_.back();
+    out.positions.reserve(active.voxels.size() * 3);
+    out.colors.reserve(active.voxels.size() * 4);
+    out.numVoxels = appendSubmapPoints(active, effectiveMinWeight, out.positions, out.colors);
+  }
+
+  fillTrajectoryAndLoops(keyframes_, edges_, currentBasePose_, loopCount_, out);
 }
 
 bool MapBackend::saveMapBinary(const std::string& path) const {
@@ -878,6 +946,7 @@ bool MapBackend::loadMapBinary(const std::string& path) {
   submaps_ = std::move(sms);
   currentBasePose_ = keyframes_.empty() ? SE3::identity() : keyframes_.back().T_world_base;
   ++version_;
+  ++staticVersion_;
   return true;
 }
 
