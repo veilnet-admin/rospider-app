@@ -160,6 +160,10 @@ describe('VslamController', () => {
     expect(formatVoxelCount(999)).toBe('999')
     expect(formatVoxelCount(1250)).toBe('1.3k')
     expect(formatVoxelCount(23400)).toBe('23.4k')
+    expect(formatVoxelCount(999900)).toBe('999.9k')
+    expect(formatVoxelCount(1_000_000)).toBe('1.0M')
+    expect(formatVoxelCount(1_250_000)).toBe('1.3M')
+    expect(formatVoxelCount(2_000_000)).toBe('2.0M')
   })
 
   it('starts, polls live stats and visualInliers, edge-triggers loop closure once, pauses, resets, and disposes', () => {
