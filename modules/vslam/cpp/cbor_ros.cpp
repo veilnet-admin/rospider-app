@@ -10,6 +10,7 @@ namespace {
 
 constexpr int kMaxCborDepth = 32;
 constexpr uint64_t kMaxImageBytes = 32ULL * 1024ULL * 1024ULL;
+constexpr size_t kMaxLaserBeams = 8192;
 
 bool safeToUint32(double v, uint32_t& out) {
   if (!std::isfinite(v) || v < 0.0 || v > static_cast<double>(std::numeric_limits<uint32_t>::max())) {
@@ -228,6 +229,149 @@ struct CborReader {
     return false;
   }
 
+  // Read a numeric item, permitting NaN/Inf/null/undefined (sets *isValid = false instead of failing).
+  bool readLenientFloat(float& out, bool& isValid, int depth = 0) {
+    isValid = false;
+    out = 0.0f;
+    if (eof() || depth > kMaxCborDepth) return false;
+    uint8_t b = *p++;
+    uint8_t major = b >> 5;
+    uint8_t info = b & 31;
+    if (major == 6) {
+      uint64_t tag = 0;
+      if (!readUint(info, tag)) return false;
+      return readLenientFloat(out, isValid, depth + 1);
+    }
+    if (major == 0) {
+      uint64_t v = 0;
+      if (!readUint(info, v)) return false;
+      out = static_cast<float>(v);
+      isValid = std::isfinite(out);
+      return true;
+    }
+    if (major == 1) {
+      uint64_t v = 0;
+      if (!readUint(info, v)) return false;
+      out = static_cast<float>(-1.0 - static_cast<double>(v));
+      isValid = std::isfinite(out);
+      return true;
+    }
+    if (major == 7) {
+      if (info == 22 || info == 23) return true;  // null / undefined
+      if (info == 25) {
+        if (end - p < 2) return false;
+        uint16_t h = static_cast<uint16_t>((uint16_t(p[0]) << 8) | p[1]);
+        p += 2;
+        double d = decodeFloat16(h);
+        if (std::isfinite(d)) { out = static_cast<float>(d); isValid = true; }
+        return true;
+      }
+      if (info == 26) {
+        if (end - p < 4) return false;
+        uint32_t bits = (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+        p += 4;
+        float f = 0.0f;
+        std::memcpy(&f, &bits, 4);
+        if (std::isfinite(f)) { out = f; isValid = true; }
+        return true;
+      }
+      if (info == 27) {
+        if (end - p < 8) return false;
+        uint64_t bits = 0;
+        for (int i = 0; i < 8; ++i) bits = (bits << 8) | p[i];
+        p += 8;
+        double d = 0.0;
+        std::memcpy(&d, &bits, 8);
+        if (std::isfinite(d)) { out = static_cast<float>(d); isValid = true; }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool readFloatArray(std::vector<float>& out) {
+    out.clear();
+    if (eof()) return false;
+    uint8_t b = *p;
+    if ((b >> 5) == 6) {
+      uint64_t tag = 0;
+      std::vector<uint8_t> raw;
+      if (!readBytes(raw, &tag)) return false;
+      if (tag == 85 && (raw.size() % 4) == 0) {
+        // RFC 8746 tag 85: IEEE 754 binary32 little-endian array
+        size_t count = raw.size() / 4;
+        if (count > kMaxLaserBeams) return false;
+        out.resize(count);
+        for (size_t i = 0; i < count; ++i) {
+          float f = 0.0f;
+          std::memcpy(&f, raw.data() + i * 4, 4);
+          out[i] = std::isfinite(f) ? f : 0.0f;
+        }
+        return true;
+      }
+      if (tag == 81 && (raw.size() % 4) == 0) {
+        // RFC 8746 tag 81: IEEE 754 binary32 big-endian array
+        size_t count = raw.size() / 4;
+        if (count > kMaxLaserBeams) return false;
+        out.resize(count);
+        for (size_t i = 0; i < count; ++i) {
+          uint32_t bits = (uint32_t(raw[i * 4 + 0]) << 24) | (uint32_t(raw[i * 4 + 1]) << 16) |
+                          (uint32_t(raw[i * 4 + 2]) << 8) | raw[i * 4 + 3];
+          float f = 0.0f;
+          std::memcpy(&f, &bits, 4);
+          out[i] = std::isfinite(f) ? f : 0.0f;
+        }
+        return true;
+      }
+      if ((tag == 86 || tag == 82) && (raw.size() % 8) == 0) {
+        // RFC 8746 tag 86 (binary64 LE) / tag 82 (binary64 BE)
+        size_t count = raw.size() / 8;
+        if (count > kMaxLaserBeams) return false;
+        out.resize(count);
+        for (size_t i = 0; i < count; ++i) {
+          double d = 0.0;
+          if (tag == 86) {
+            std::memcpy(&d, raw.data() + i * 8, 8);
+          } else {
+            uint64_t bits = 0;
+            for (int j = 0; j < 8; ++j) bits = (bits << 8) | raw[i * 8 + j];
+            std::memcpy(&d, &bits, 8);
+          }
+          out[i] = std::isfinite(d) ? static_cast<float>(d) : 0.0f;
+        }
+        return true;
+      }
+      return false;
+    }
+
+    ++p;
+    uint8_t major = b >> 5;
+    uint8_t info = b & 31;
+    if (major != 4) return false;
+    if (info == 31) {
+      while (!eof()) {
+        if (*p == 0xFF) { ++p; return true; }
+        if (out.size() >= kMaxLaserBeams) return false;
+        float v = 0.0f;
+        bool ok = false;
+        if (!readLenientFloat(v, ok)) return false;
+        out.push_back(ok ? v : 0.0f);
+      }
+      return false;
+    }
+    uint64_t n = 0;
+    if (!readUint(info, n)) return false;
+    if (n > kMaxLaserBeams || n > static_cast<uint64_t>(end - p)) return false;
+    out.resize(static_cast<size_t>(n));
+    for (size_t i = 0; i < static_cast<size_t>(n); ++i) {
+      float v = 0.0f;
+      bool ok = false;
+      if (!readLenientFloat(v, ok)) return false;
+      out[i] = ok ? v : 0.0f;
+    }
+    return true;
+  }
+
   bool readMapHeader(uint64_t& count) {
     if (eof()) return false;
     uint8_t b = *p++;
@@ -387,11 +531,53 @@ bool parseImuCbor(CborReader& r, RosImu& imu) {
   for (uint64_t i = 0; i < c; ++i) {
     std::string k;
     if (!r.readString(k)) return false;
-    if (k == "header") { if (!parseHeaderStampCbor(r, imu.stampSec)) return false; }
-    else if (k == "orientation") { if (!parseQuatCbor(r, imu.orientation)) return false; }
-    else { if (!r.skipItem()) return false; }
+    if (k == "header") {
+      if (!parseHeaderStampCbor(r, imu.stampSec)) return false;
+    } else if (k == "orientation") {
+      if (!parseQuatCbor(r, imu.orientation)) return false;
+    } else if (k == "angular_velocity") {
+      Vec3f g;
+      if (!parseVec3Cbor(r, g)) return false;
+      imu.gyroX = g.x;
+      imu.gyroY = g.y;
+      imu.gyroZ = g.z;
+      imu.hasGyro = true;
+    } else {
+      if (!r.skipItem()) return false;
+    }
   }
   return true;
+}
+
+bool parseLaserScanCbor(CborReader& r, RosLaserScan& scan) {
+  uint64_t c = 0;
+  if (!r.readMapHeader(c)) return false;
+  for (uint64_t i = 0; i < c; ++i) {
+    std::string k;
+    if (!r.readString(k)) return false;
+    double v = 0.0;
+    if (k == "header") {
+      if (!parseHeaderStampCbor(r, scan.stampSec)) return false;
+    } else if (k == "angle_min") {
+      if (!r.readNumber(v)) return false;
+      scan.angleMin = static_cast<float>(v);
+    } else if (k == "angle_increment") {
+      if (!r.readNumber(v)) return false;
+      scan.angleIncrement = static_cast<float>(v);
+    } else if (k == "range_min") {
+      if (!r.readNumber(v)) return false;
+      scan.rangeMin = static_cast<float>(v);
+    } else if (k == "range_max") {
+      if (!r.readNumber(v)) return false;
+      scan.rangeMax = static_cast<float>(v);
+    } else if (k == "ranges") {
+      if (!r.readFloatArray(scan.ranges)) return false;
+    } else {
+      if (!r.skipItem()) return false;
+    }
+  }
+  return !scan.ranges.empty() && std::isfinite(scan.angleMin) &&
+         std::isfinite(scan.angleIncrement) && std::abs(scan.angleIncrement) > 1e-6f;
 }
 
 bool parseCameraInfoCbor(CborReader& r, RosCameraInfo& info) {
@@ -465,6 +651,7 @@ ParsedTopicKind classifyTopic(const std::string& topic, const TopicNames& t) {
   }
   if (!t.odom.empty() && topic == t.odom) return ParsedTopicKind::Odometry;
   if (!t.imu.empty() && topic == t.imu) return ParsedTopicKind::Imu;
+  if (!t.scan.empty() && topic == t.scan) return ParsedTopicKind::LaserScan;
   return ParsedTopicKind::None;
 }
 
@@ -594,6 +781,8 @@ bool parseRosbridgeCbor(const uint8_t* data, size_t len, const TopicNames& topic
       return parseOdomCbor(mr, out.odom);
     case ParsedTopicKind::Imu:
       return parseImuCbor(mr, out.imu);
+    case ParsedTopicKind::LaserScan:
+      return parseLaserScanCbor(mr, out.scan);
     default:
       return false;
   }
@@ -657,7 +846,60 @@ bool parseRosbridgeJson(const std::string& json, const TopicNames& topics, Parse
       out.imu.orientation = {static_cast<float>(qx), static_cast<float>(qy),
                              static_cast<float>(qz), static_cast<float>(qw)};
     }
+    size_t gs = 0, ge = 0;
+    if (findJsonBlock(json, "angular_velocity", ms, gs, ge) && ge <= me) {
+      double gx = 0, gy = 0, gz = 0;
+      bool okX = findJsonNumber(json, "x", gs, ge, gx);
+      bool okY = findJsonNumber(json, "y", gs, ge, gy);
+      bool okZ = findJsonNumber(json, "z", gs, ge, gz);
+      if (okX || okY || okZ) {
+        out.imu.gyroX = static_cast<float>(gx);
+        out.imu.gyroY = static_cast<float>(gy);
+        out.imu.gyroZ = static_cast<float>(gz);
+        out.imu.hasGyro = std::isfinite(out.imu.gyroX) && std::isfinite(out.imu.gyroY) && std::isfinite(out.imu.gyroZ);
+      }
+    }
     return out.imu.orientation.isFinite();
+  }
+
+  if (kind == ParsedTopicKind::LaserScan) {
+    parseStamp(out.scan.stampSec);
+    double aMin = 0, aInc = 0, rMin = 0, rMax = 0;
+    if (!findJsonNumber(json, "angle_min", ms, me, aMin)) return false;
+    if (!findJsonNumber(json, "angle_increment", ms, me, aInc) || std::abs(aInc) < 1e-6) return false;
+    findJsonNumber(json, "range_min", ms, me, rMin);
+    findJsonNumber(json, "range_max", ms, me, rMax);
+    out.scan.angleMin = static_cast<float>(aMin);
+    out.scan.angleIncrement = static_cast<float>(aInc);
+    out.scan.rangeMin = static_cast<float>(rMin);
+    out.scan.rangeMax = static_cast<float>(rMax);
+
+    size_t rp = json.find("\"ranges\"", ms);
+    if (rp == std::string::npos || rp >= me) return false;
+    size_t lb = json.find('[', rp);
+    size_t rb = (lb == std::string::npos) ? std::string::npos : json.find(']', lb);
+    if (lb == std::string::npos || rb == std::string::npos || rb > me) return false;
+
+    out.scan.ranges.clear();
+    const char* cur = json.c_str() + lb + 1;
+    const char* lim = json.c_str() + rb;
+    while (cur < lim && out.scan.ranges.size() < kMaxLaserBeams) {
+      while (cur < lim && (isWs(*cur) || *cur == ',')) ++cur;
+      if (cur >= lim) break;
+      const char* tokEnd = cur;
+      while (tokEnd < lim && !isWs(*tokEnd) && *tokEnd != ',') ++tokEnd;
+      if (tokEnd == cur) break;
+      char* next = nullptr;
+      double val = std::strtod(cur, &next);
+      if (next == tokEnd && std::isfinite(val)) {
+        out.scan.ranges.push_back(static_cast<float>(val));
+      } else {
+        // null, NaN, Infinity -> 0.0f invalid sentinel
+        out.scan.ranges.push_back(0.0f);
+      }
+      cur = tokEnd;
+    }
+    return !out.scan.ranges.empty();
   }
 
   if (kind == ParsedTopicKind::CameraInfo) {

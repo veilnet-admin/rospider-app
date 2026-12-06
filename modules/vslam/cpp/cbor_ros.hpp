@@ -35,6 +35,19 @@ struct RosOdometry {
 struct RosImu {
   double stampSec = 0.0;
   Quatf orientation{0.0f, 0.0f, 0.0f, 0.0f};  // all-zero indicates orientation unavailable
+  float gyroX = 0.0f;
+  float gyroY = 0.0f;
+  float gyroZ = 0.0f;
+  bool hasGyro = false;
+};
+
+struct RosLaserScan {
+  double stampSec = 0.0;
+  float angleMin = 0.0f;
+  float angleIncrement = 0.0f;
+  float rangeMin = 0.0f;
+  float rangeMax = 0.0f;
+  std::vector<float> ranges;
 };
 
 enum class ParsedTopicKind {
@@ -44,6 +57,7 @@ enum class ParsedTopicKind {
   CameraInfo,
   Odometry,
   Imu,
+  LaserScan,
 };
 
 struct TopicNames {
@@ -63,6 +77,7 @@ struct ParsedMessage {
   RosCameraInfo cameraInfo;
   RosOdometry odom;
   RosImu imu;
+  RosLaserScan scan;
 };
 
 // Parse a rosbridge binary CBOR WebSocket frame into a typed ROS message.

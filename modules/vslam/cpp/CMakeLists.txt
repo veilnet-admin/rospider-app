@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(vslam_native SHARED
   cbor_ros.cpp
   frontend.cpp
+  lidar.cpp
   map_backend.cpp
   vslam_engine.cpp
   vslam_jni.cpp

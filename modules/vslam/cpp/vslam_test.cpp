@@ -11,6 +11,7 @@
 
 #include "cbor_ros.hpp"
 #include "frontend.hpp"
+#include "lidar.hpp"
 #include "map_backend.hpp"
 #include "math3d.hpp"
 #include "vslam_engine.hpp"
@@ -58,7 +59,75 @@ struct CborWriter {
     writeHead(2, b.size());
     buf.insert(buf.end(), b.begin(), b.end());
   }
+  void tag(uint64_t t) { writeHead(6, t); }
+  void float32(float v) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, 4);
+    buf.push_back(0xFA);
+    buf.push_back(static_cast<uint8_t>((bits >> 24) & 0xFF));
+    buf.push_back(static_cast<uint8_t>((bits >> 16) & 0xFF));
+    buf.push_back(static_cast<uint8_t>((bits >> 8) & 0xFF));
+    buf.push_back(static_cast<uint8_t>(bits & 0xFF));
+  }
 };
+
+// Raycast an asymmetric L-shaped room with an interior pillar for 2D LiDAR testing.
+RosLaserScan renderSyntheticLaserScan(double stampSec, const SE3& T_world_base, const SE3& T_base_lidar) {
+  RosLaserScan scan;
+  scan.stampSec = stampSec;
+  constexpr int kBeams = 360;
+  scan.angleMin = 0.0f;
+  scan.angleIncrement = 2.0f * 3.1415926535f / kBeams;
+  scan.rangeMin = 0.12f;
+  scan.rangeMax = 10.0f;
+  scan.ranges.assign(kBeams, std::numeric_limits<float>::infinity());
+
+  struct Seg { float x0, y0, x1, y1; };
+  // Asymmetric L-room + pillar so 0..360 headings are uniquely identifiable
+  const Seg walls[] = {
+      {-2.2f, -1.8f, 3.4f, -1.8f},   // south wall
+      {3.4f, -1.8f, 3.4f, 0.8f},     // east lower wall
+      {3.4f, 0.8f, 1.4f, 0.8f},      // alcove step
+      {1.4f, 0.8f, 1.4f, 2.6f},      // east upper wall
+      {1.4f, 2.6f, -2.2f, 2.6f},     // north wall
+      {-2.2f, 2.6f, -2.2f, -1.8f},   // west wall
+      // Rectangular pillar at (-0.9..-0.4, 0.7..1.3)
+      {-0.9f, 0.7f, -0.4f, 0.7f},
+      {-0.4f, 0.7f, -0.4f, 1.3f},
+      {-0.4f, 1.3f, -0.9f, 1.3f},
+      {-0.9f, 1.3f, -0.9f, 0.7f},
+  };
+
+  SE3 T_world_lidar = T_world_base * T_base_lidar;
+  const float ox = T_world_lidar.t.x;
+  const float oy = T_world_lidar.t.y;
+
+  for (int i = 0; i < kBeams; ++i) {
+    float a = scan.angleMin + i * scan.angleIncrement;
+    Vec3f dirW = T_world_lidar.R * Vec3f{std::cos(a), std::sin(a), 0.0f};
+    float dx = dirW.x, dy = dirW.y;
+    float dLen = std::sqrt(dx * dx + dy * dy);
+    if (dLen < 1e-6f) continue;
+    dx /= dLen; dy /= dLen;
+
+    float bestT = 1e9f;
+    for (const auto& s : walls) {
+      float sx = s.x1 - s.x0;
+      float sy = s.y1 - s.y0;
+      float denom = dx * sy - dy * sx;
+      if (std::abs(denom) < 1e-6f) continue;
+      float qpx = s.x0 - ox;
+      float qpy = s.y0 - oy;
+      float t = (qpx * sy - qpy * sx) / denom;
+      float u = (qpx * dy - qpy * dx) / denom;
+      if (t > scan.rangeMin && t < bestT && u >= 0.0f && u <= 1.0f) {
+        bestT = t;
+      }
+    }
+    if (bestT < scan.rangeMax) scan.ranges[i] = bestT;
+  }
+  return scan;
+}
 
 void renderSyntheticRgbd(
     const SE3& T_world_cam,
@@ -825,6 +894,100 @@ void testIncrementalStaticActiveSnapshots() {
   std::printf("[PASS] testIncrementalStaticActiveSnapshots\n");
 }
 
+void testLaserScanAndImuGyroParsingAnd2dIcp() {
+  TopicNames topics{"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu", "/scan_raw"};
+
+  // 1. CBOR Tag-85 (float32 LE) LaserScan with valid, NaN, and +Inf ranges
+  CborWriter cw;
+  cw.map(3);
+  cw.str("op"); cw.str("publish");
+  cw.str("topic"); cw.str("/scan_raw");
+  cw.str("msg");
+  cw.map(6);
+  cw.str("header"); cw.map(1); cw.str("stamp"); cw.map(2);
+  cw.str("sec"); cw.uintVal(100); cw.str("nanosec"); cw.uintVal(500000000);
+  cw.str("angle_min"); cw.float32(0.0f);
+  cw.str("angle_increment"); cw.float32(0.01745329f);
+  cw.str("range_min"); cw.float32(0.15f);
+  cw.str("range_max"); cw.float32(10.0f);
+  cw.str("ranges");
+  float rawRanges[4] = {1.25f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), 2.5f};
+  std::vector<uint8_t> rawBytes(sizeof(rawRanges));
+  std::memcpy(rawBytes.data(), rawRanges, sizeof(rawRanges));
+  cw.tag(85);
+  cw.bytes(rawBytes);
+
+  ParsedMessage pm;
+  CHECK(parseRosbridgeCbor(cw.buf.data(), cw.buf.size(), topics, pm));
+  CHECK(pm.kind == ParsedTopicKind::LaserScan);
+  CHECK(std::abs(pm.scan.stampSec - 100.5) < 1e-6);
+  CHECK(pm.scan.ranges.size() == 4);
+  CHECK(std::abs(pm.scan.ranges[0] - 1.25f) < 1e-4f);
+  CHECK(pm.scan.ranges[1] == 0.0f);  // Inf sanitized to 0
+  CHECK(pm.scan.ranges[2] == 0.0f);  // NaN sanitized to 0
+  CHECK(std::abs(pm.scan.ranges[3] - 2.5f) < 1e-4f);
+
+  // 2. JSON LaserScan with null beams
+  std::string scanJson =
+      R"({"op":"publish","topic":"/scan_raw","msg":{"header":{"stamp":{"sec":50,"nanosec":0}},"angle_min":0.0,"angle_increment":0.02,"range_min":0.15,"range_max":10.0,"ranges":[1.5,null,2.75,null]}})";
+  ParsedMessage pmJson;
+  CHECK(parseRosbridgeJson(scanJson, topics, pmJson));
+  CHECK(pmJson.kind == ParsedTopicKind::LaserScan);
+  CHECK(pmJson.scan.ranges.size() == 4);
+  CHECK(std::abs(pmJson.scan.ranges[0] - 1.5f) < 1e-4f);
+  CHECK(pmJson.scan.ranges[1] == 0.0f);
+  CHECK(std::abs(pmJson.scan.ranges[2] - 2.75f) < 1e-4f);
+
+  // 3. JSON IMU with angular_velocity
+  std::string imuJson =
+      R"({"op":"publish","topic":"/imu","msg":{"header":{"stamp":{"sec":50,"nanosec":100000000}},"orientation":{"x":0,"y":0,"z":0,"w":1},"angular_velocity":{"x":0.01,"y":-0.02,"z":0.45}}})";
+  ParsedMessage pmImu;
+  CHECK(parseRosbridgeJson(imuJson, topics, pmImu));
+  CHECK(pmImu.kind == ParsedTopicKind::Imu);
+  CHECK(pmImu.imu.hasGyro);
+  CHECK(std::abs(pmImu.imu.gyroZ - 0.45f) < 1e-4f);
+
+  // 4. 2D LiDAR ICP scan alignment with 25 deg rotation + translation from noisy prior
+  SE3 T_bl{Mat3f::identity(), Vec3f{0.0115f, 0.0001f, 0.1644f}};
+  SE3 pose0 = SE3::identity();
+  float trueYaw = 25.0f * 3.14159265f / 180.0f;
+  SE3 pose1{rotationFromRPY(0, 0, trueYaw), Vec3f{0.24f, -0.16f, 0.0f}};
+
+  LidarScan2D s0, s1;
+  CHECK(buildLidarScan2D(renderSyntheticLaserScan(1.0, pose0, T_bl), T_bl, 0.15f, 10.0f, s0));
+  CHECK(buildLidarScan2D(renderSyntheticLaserScan(1.1, pose1, T_bl), T_bl, 0.15f, 10.0f, s1));
+  CHECK(s0.pts.size() >= 300);
+
+  LidarMatchResult res;
+  // Noisy prior off by ~9 cm and ~8 deg
+  CHECK(matchScanToReference2D(s0.pts, s1, 0.16f, -0.09f, trueYaw - 0.14f, 0.45f, 16, res));
+  float posErr = std::hypot(res.dx - 0.24f, res.dy + 0.16f);
+  float yawErrDeg = std::abs(wrapAngleDiff(res.dyaw, trueYaw)) * 180.0f / 3.14159265f;
+  std::printf("[INFO] 2D LiDAR ICP: inliers=%d rmse=%.4fm posErr=%.4fm yawErr=%.2fdeg\n",
+              res.inliers, res.rmseM, posErr, yawErrDeg);
+  CHECK(posErr < 0.015f);
+  CHECK(yawErrDeg < 0.5f);
+
+  // 5. 360-degree heading-invariant LiDAR loop closure (175 deg reversed revisit from 0 deg initial guess!)
+  float revYaw = 175.0f * 3.14159265f / 180.0f;
+  SE3 poseRev{rotationFromRPY(0, 0, revYaw), Vec3f{0.22f, -0.18f, 0.0f}};
+  LidarScan2D sRev;
+  CHECK(buildLidarScan2D(renderSyntheticLaserScan(20.0, poseRev, T_bl), T_bl, 0.15f, 10.0f, sRev));
+
+  std::vector<LidarPoint2D> candDown;
+  downsampleScanForKeyframe(s0, candDown, 180);
+  LidarMatchResult loopRes;
+  CHECK(matchScanLoopClosure360(candDown, sRev, 0.0f, 0.0f, 0.0f, loopRes));
+  float loopPosErr = std::hypot(loopRes.dx - 0.22f, loopRes.dy + 0.18f);
+  float loopYawErrDeg = std::abs(wrapAngleDiff(loopRes.dyaw, revYaw)) * 180.0f / 3.14159265f;
+  std::printf("[INFO] 360 LiDAR loop match: inliers=%d rmse=%.4fm posErr=%.4fm yawErr=%.2fdeg\n",
+              loopRes.inliers, loopRes.rmseM, loopPosErr, loopYawErrDeg);
+  CHECK(loopPosErr < 0.025f);
+  CHECK(loopYawErrDeg < 1.0f);
+
+  std::printf("[PASS] testLaserScanAndImuGyroParsingAnd2dIcp\n");
+}
+
 }  // namespace
 
 int main() {
@@ -836,6 +999,7 @@ int main() {
   testSubmapNoisePruningAndDeduplication();
   testDefaultCapAndAutoCompaction();
   testIncrementalStaticActiveSnapshots();
+  testLaserScanAndImuGyroParsingAnd2dIcp();
   std::printf("ALL VSLAM C++ UNIT TESTS PASSED!\n");
   return 0;
 }
