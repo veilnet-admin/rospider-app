@@ -11,10 +11,84 @@ namespace {
 
 constexpr uint32_t kMapMagic = 0x4D565352u;  // "RSVM"
 constexpr uint32_t kMapVersion = 2;
-constexpr int kKeyframesPerSubmap = 6;
+constexpr int kKeyframesPerSubmap = 12;
+constexpr uint16_t kMaxVoxelWeight = 24;
 constexpr int kMinLoopGap = 10;
 constexpr int kLoopCooldownKf = 8;
 constexpr float kMaxLoopSearchDistM = 2.5f;
+
+inline void extendBounds(Submap& sm, const Vec3f& p) {
+  if (!sm.hasBounds) {
+    sm.localMin = p;
+    sm.localMax = p;
+    sm.hasBounds = true;
+    return;
+  }
+  sm.localMin.x = std::min(sm.localMin.x, p.x);
+  sm.localMin.y = std::min(sm.localMin.y, p.y);
+  sm.localMin.z = std::min(sm.localMin.z, p.z);
+  sm.localMax.x = std::max(sm.localMax.x, p.x);
+  sm.localMax.y = std::max(sm.localMax.y, p.y);
+  sm.localMax.z = std::max(sm.localMax.z, p.z);
+}
+
+void recomputeSubmapBounds(Submap& sm) {
+  sm.hasBounds = false;
+  for (const auto& kv : sm.voxels) {
+    extendBounds(sm, {kv.second.x, kv.second.y, kv.second.z});
+  }
+}
+
+void submapWorldAabb(const Submap& sm, Vec3f& outMin, Vec3f& outMax) {
+  const float xs[2] = {sm.localMin.x, sm.localMax.x};
+  const float ys[2] = {sm.localMin.y, sm.localMax.y};
+  const float zs[2] = {sm.localMin.z, sm.localMax.z};
+  bool first = true;
+  for (float x : xs) {
+    for (float y : ys) {
+      for (float z : zs) {
+        Vec3f w = sm.T_world_submap.transform({x, y, z});
+        if (first) {
+          outMin = w;
+          outMax = w;
+          first = false;
+        } else {
+          outMin.x = std::min(outMin.x, w.x);
+          outMin.y = std::min(outMin.y, w.y);
+          outMin.z = std::min(outMin.z, w.z);
+          outMax.x = std::max(outMax.x, w.x);
+          outMax.y = std::max(outMax.y, w.y);
+          outMax.z = std::max(outMax.z, w.z);
+        }
+      }
+    }
+  }
+}
+
+bool aabbOverlaps(const Vec3f& minA, const Vec3f& maxA, const Vec3f& minB, const Vec3f& maxB, float pad) {
+  return (minA.x - pad <= maxB.x && maxA.x + pad >= minB.x) &&
+         (minA.y - pad <= maxB.y && maxA.y + pad >= minB.y) &&
+         (minA.z - pad <= maxB.z && maxA.z + pad >= minB.z);
+}
+
+void mergeVoxelInto(Voxel& dst, const Vec3f& posInDst, const Vec3f& normInDst, float r, float g, float b, uint16_t srcW) {
+  uint32_t wDst = dst.weight;
+  uint32_t wSrc = std::max<uint32_t>(1, srcW);
+  uint32_t total = wDst + wSrc;
+  float alpha = static_cast<float>(wSrc) / static_cast<float>(total);
+  dst.x += (posInDst.x - dst.x) * alpha;
+  dst.y += (posInDst.y - dst.y) * alpha;
+  dst.z += (posInDst.z - dst.z) * alpha;
+  if (normInDst.normSq() > 0.5f) {
+    dst.nx += (normInDst.x - dst.nx) * alpha;
+    dst.ny += (normInDst.y - dst.ny) * alpha;
+    dst.nz += (normInDst.z - dst.nz) * alpha;
+  }
+  dst.r += (r - dst.r) * alpha;
+  dst.g += (g - dst.g) * alpha;
+  dst.b += (b - dst.b) * alpha;
+  dst.weight = static_cast<uint16_t>(std::min<uint32_t>(kMaxVoxelWeight, total));
+}
 
 inline int32_t quantize(float v, float invSize) {
   float scaled = std::clamp(v * invSize, -1e6f, 1e6f);
@@ -98,6 +172,9 @@ bool MapBackend::addKeyframe(
   kf.keypoints = keypoints;
 
   if (submaps_.empty() || (newIdx % kKeyframesPerSubmap) == 0) {
+    if (!submaps_.empty()) {
+      sealActiveSubmap();
+    }
     Submap sm;
     sm.anchorKfIdx = newIdx;
     sm.T_world_submap = T_world_base;
@@ -334,6 +411,60 @@ void MapBackend::syncSubmapPoses() {
   }
 }
 
+void MapBackend::sealActiveSubmap() {
+  if (submaps_.empty()) return;
+  Submap& cur = submaps_.back();
+
+  // 1. Prune single-hit noise speckles (already hidden by minWeight=2 renderer/PLY filter)
+  for (auto it = cur.voxels.begin(); it != cur.voxels.end();) {
+    if (it->second.weight < 2) {
+      it = cur.voxels.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  recomputeSubmapBounds(cur);
+  if (!cur.hasBounds || submaps_.size() < 2) return;
+
+  // 2. Deduplicate against overlapping prior sealed submaps
+  Vec3f curMinW, curMaxW;
+  submapWorldAabb(cur, curMinW, curMaxW);
+  const size_t priorCount = submaps_.size() - 1;
+  bool prunedAny = false;
+
+  for (size_t j = 0; j < priorCount && !cur.voxels.empty(); ++j) {
+    Submap& prior = submaps_[j];
+    if (!prior.hasBounds) continue;
+    Vec3f pMinW, pMaxW;
+    submapWorldAabb(prior, pMinW, pMaxW);
+    if (!aabbOverlaps(curMinW, curMaxW, pMinW, pMaxW, voxelSizeM_)) continue;
+
+    SE3 T_prior_cur = prior.T_world_submap.inverse() * cur.T_world_submap;
+    for (auto it = cur.voxels.begin(); it != cur.voxels.end();) {
+      const Voxel& v = it->second;
+      Vec3f pInPrior = T_prior_cur.transform({v.x, v.y, v.z});
+      VoxelKey kInPrior{
+          quantize(pInPrior.x, invVoxelSize_),
+          quantize(pInPrior.y, invVoxelSize_),
+          quantize(pInPrior.z, invVoxelSize_),
+      };
+      auto hit = prior.voxels.find(kInPrior);
+      if (hit != prior.voxels.end()) {
+        Vec3f nInPrior = T_prior_cur.R * Vec3f{v.nx, v.ny, v.nz};
+        mergeVoxelInto(hit->second, pInPrior, nInPrior, v.r, v.g, v.b, v.weight);
+        it = cur.voxels.erase(it);
+        prunedAny = true;
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  if (prunedAny) {
+    recomputeSubmapBounds(cur);
+  }
+}
+
 void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
   if (submaps_.empty() || !T_world_cam.isFinite()) return;
   Submap& sm = submaps_.back();
@@ -341,7 +472,6 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
 
   size_t currentTotal = totalVoxels();
   constexpr int kFuseStep = 2;
-  constexpr uint16_t kMaxWeight = 24;
 
   for (int y = 2; y < frame.height - 2; y += kFuseStep) {
     for (int x = 2; x < frame.width - 2; x += kFuseStep) {
@@ -370,10 +500,11 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
         v.b = frame.rgb[idx * 3 + 2];
         v.weight = 1;
         sm.voxels.emplace(key, v);
+        extendBounds(sm, pSm);
         ++currentTotal;
       } else {
         Voxel& v = it->second;
-        uint16_t nw = static_cast<uint16_t>(std::min<int>(kMaxWeight, v.weight + 1));
+        uint16_t nw = static_cast<uint16_t>(std::min<int>(kMaxVoxelWeight, v.weight + 1));
         float alpha = 1.0f / static_cast<float>(nw);
         v.x += (pSm.x - v.x) * alpha;
         v.y += (pSm.y - v.y) * alpha;
@@ -591,6 +722,7 @@ bool MapBackend::loadMapBinary(const std::string& path) {
         return false;
       }
       sms[i].voxels.emplace(k, v);
+      extendBounds(sms[i], {v.x, v.y, v.z});
       ++loadedVoxels;
     }
   }

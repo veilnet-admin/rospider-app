@@ -477,6 +477,73 @@ void testEngineEndToEndAndResumeAfterLoad() {
   std::printf("[PASS] testEngineEndToEndAndResumeAfterLoad\n");
 }
 
+void testSubmapNoisePruningAndDeduplication() {
+  MapBackend backend(0.025f, 400000);
+  SE3 T_bc = SE3::opticalToBaseLink(0.0574f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f);
+  backend.setCameraExtrinsic(T_bc);
+
+  Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
+  std::vector<uint8_t> bgrA, dA, bgrB, dB;
+  SE3 poseA = SE3::identity();
+  SE3 poseB{rotationFromRPY(0, 0, 0.55f), Vec3f{0.0f, 0.0f, 0.0f}};
+  renderSyntheticRgbd(poseA * T_bc, fullK, bgrA, dA);
+  renderSyntheticRgbd(poseB * T_bc, fullK, bgrB, dB);
+
+  RgbdFrame fA, fB;
+  CHECK(buildRgbdFrame(1.0, bgrA.data(), 640 * 3, 640, 400, true, dA.data(), 640 * 2, fullK, 0.15f, 4.0f, fA));
+  CHECK(buildRgbdFrame(1.1, bgrB.data(), 640 * 3, 640, 400, true, dB.data(), 640 * 2, fullK, 0.15f, 4.0f, fB));
+
+  // Keyframe 0 opens submap 0; fuse fA twice (weight>=2) and fB once (adds weight==1 speckles + some close multi-pixel voxels)
+  backend.addKeyframe(1.0, poseA, SE3::identity(), {});
+  backend.fuseFrame(fA, poseA * T_bc);
+  backend.fuseFrame(fA, poseA * T_bc);
+  size_t solidCount = backend.totalVoxels();
+  CHECK(solidCount > 500);
+
+  backend.fuseFrame(fB, poseB * T_bc);
+  size_t withNoiseCount = backend.totalVoxels();
+  RenderSnapshot snapBeforeSeal;
+  backend.extractRenderSnapshot(snapBeforeSeal, 2);
+  // Note: keyframes_.size()==1 uses effectiveMinWeight=1, so add kf 1 first to inspect true weight>=2 count
+  SE3 cur = poseA;
+  SE3 step0{rotationFromRPY(0, 0, 0.01f), Vec3f{0.02f, 0.0f, 0.0f}};
+  cur = cur * step0;
+  backend.addKeyframe(1.1, cur, step0, {});
+  backend.extractRenderSnapshot(snapBeforeSeal, 2);
+  size_t expectedSolidAfterNoise = static_cast<size_t>(snapBeforeSeal.numVoxels);
+  CHECK(withNoiseCount > expectedSolidAfterNoise + 50);
+
+  // Add keyframes 2..12 so submap 0 seals (at 12 keyframes) and submap 1 opens
+  for (int i = 2; i <= 12; ++i) {
+    SE3 step{rotationFromRPY(0, 0, 0.01f), Vec3f{0.02f, 0.0f, 0.0f}};
+    cur = cur * step;
+    backend.addKeyframe(1.0 + i * 0.1, cur, step, {});
+  }
+
+  // Sealing submap 0 must drop every weight==1 speckle while preserving all weight>=2 voxels
+  size_t afterSeal0 = backend.totalVoxels();
+  CHECK(afterSeal0 == expectedSolidAfterNoise);
+
+  // Re-observe the exact same scene fA in submap 1, then seal submap 1 (keyframes 13..24)
+  backend.fuseFrame(fA, poseA * T_bc);
+  backend.fuseFrame(fA, poseA * T_bc);
+  size_t beforeSeal1 = backend.totalVoxels();
+  CHECK(beforeSeal1 > afterSeal0 + 500);
+
+  for (int i = 13; i <= 24; ++i) {
+    SE3 step{rotationFromRPY(0, 0, 0.01f), Vec3f{0.02f, 0.0f, 0.0f}};
+    cur = cur * step;
+    backend.addKeyframe(1.0 + i * 0.1, cur, step, {});
+  }
+
+  // Cross-submap deduplication must eliminate repeated voxels of the same surface
+  size_t afterSeal1 = backend.totalVoxels();
+  std::printf("[INFO] Submap prune+dedup: solid=%zu withNoise=%zu afterSeal0=%zu beforeSeal1=%zu afterSeal1=%zu\n",
+              solidCount, withNoiseCount, afterSeal0, beforeSeal1, afterSeal1);
+  CHECK(afterSeal1 < afterSeal0 + solidCount / 10);
+  std::printf("[PASS] testSubmapNoisePruningAndDeduplication\n");
+}
+
 }  // namespace
 
 int main() {
@@ -485,6 +552,7 @@ int main() {
   testHybridRgbdTracking();
   testLoopClosurePoseGraphAndPersistence();
   testEngineEndToEndAndResumeAfterLoad();
+  testSubmapNoisePruningAndDeduplication();
   std::printf("ALL VSLAM C++ UNIT TESTS PASSED!\n");
   return 0;
 }

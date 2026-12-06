@@ -50,6 +50,9 @@ struct Submap {
   int anchorKfIdx = 0;
   SE3 T_world_submap = SE3::identity();
   std::unordered_map<VoxelKey, Voxel, VoxelKeyHash> voxels;
+  Vec3f localMin{0.0f, 0.0f, 0.0f};
+  Vec3f localMax{0.0f, 0.0f, 0.0f};
+  bool hasBounds = false;
 };
 
 struct RenderSnapshot {
@@ -103,6 +106,7 @@ class MapBackend {
  private:
   bool tryDetectLoopClosure(int curKfIdx);
   void syncSubmapPoses();
+  void sealActiveSubmap();
 
   float voxelSizeM_;
   float invVoxelSize_;
