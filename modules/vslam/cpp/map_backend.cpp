@@ -622,9 +622,9 @@ size_t MapBackend::compactToMakeRoom() {
     curTotal = totalVoxels();
   }
   if (curTotal > target) {
+    bool keep = true;
     for (size_t i = 0; i < submaps_.size() && curTotal > target; ++i) {
       auto& sm = submaps_[i];
-      bool keep = true;
       bool removed = false;
       for (auto it = sm.voxels.begin(); it != sm.voxels.end() && curTotal > target;) {
         if (!keep) {

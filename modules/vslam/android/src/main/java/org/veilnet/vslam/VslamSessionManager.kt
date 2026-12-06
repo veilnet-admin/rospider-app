@@ -173,7 +173,7 @@ class VslamRobotSession(val robotId: String) {
     }
   }
 
-  fun getStats(): FloatArray = withNativeHandle(FloatArray(11)) { h -> VslamNative.nativeGetStats(h) }
+  fun getStats(): FloatArray = withNativeHandle(FloatArray(11)) { h -> VslamNative.nativeGetStats(h) ?: FloatArray(11) }
 
   fun getRenderSnapshot(lastVersion: Long, lastStaticVersion: Long): ByteArray? =
     withNativeHandle(null) { h -> VslamNative.nativeGetRenderSnapshot(h, lastVersion, lastStaticVersion) }
