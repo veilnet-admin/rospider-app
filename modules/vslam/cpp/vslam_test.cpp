@@ -1182,6 +1182,26 @@ void testFusionQualityOptimizations() {
   CHECK(eng.getStats().status == TrackingStatus::Tracking);
   CHECK(eng.getStats().voxelCount == voxelsAfterInit);
 
+  // 3. Live 360-degree LiDAR ring in RenderSnapshot (world frame) + cleared on reset
+  {
+    VslamEngine ringEng;
+    ringEng.configure(cfg);
+    ringEng.start();
+    ringEng.ingestLaserScan(renderSyntheticLaserScan(5.0, SE3::identity(), T_bl));
+    RenderSnapshot rSnap;
+    constexpr uint64_t kSent = static_cast<uint64_t>(-1LL);
+    CHECK(ringEng.getIncrementalRenderSnapshotIfChanged(kSent, kSent, rSnap));
+    CHECK(rSnap.lidarRing.size() >= 300 * 3);
+    // Z coordinate of ring points must match LiDAR mount height (~0.1644 m)
+    CHECK(std::abs(rSnap.lidarRing[2] - cfg.lidarZ) < 1e-3f);
+    // Reset must clear lidarRing and bump snapshot version
+    uint64_t vBefore = rSnap.version;
+    ringEng.reset();
+    RenderSnapshot rCleared;
+    CHECK(ringEng.getIncrementalRenderSnapshotIfChanged(vBefore, rSnap.staticVersion, rCleared));
+    CHECK(rCleared.lidarRing.empty());
+  }
+
   std::printf("[PASS] testFusionQualityOptimizations\n");
 }
 

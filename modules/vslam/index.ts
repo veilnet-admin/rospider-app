@@ -60,6 +60,7 @@ export type SavedMapMeta = {
 export type VslamMapViewProps = ViewProps & {
   robotId: string
   follow: boolean
+  showLidar?: boolean
   onFollowChange?: (event: { nativeEvent: { follow: boolean } }) => void
 }
 

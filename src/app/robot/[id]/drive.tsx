@@ -9,6 +9,7 @@ import { OtherCamera } from "@/components/drive/OtherCamera";
 import { SavedMapsDrawer } from "@/components/drive/SavedMapsDrawer";
 import {
   CameraSwitch,
+  LidarSwitch,
   MapRecenterButton,
   MapsManagerButton,
   VslamBackgroundBadge,
@@ -64,6 +65,7 @@ function DriveScreen({ session }: { session: RobotSession }) {
   const [depthMissing, setDepthMissing] = useState(false);
   const [follow, setFollow] = useState(true);
   const [showPip, setShowPip] = useState(true);
+  const [showLidar, setShowLidar] = useState(true);
   const [mapsOpen, setMapsOpen] = useState(false);
   const [speed, setSpeed] = useState<Speed>("normal");
   const [gait, setGait] = useState<Gait>("tripod");
@@ -168,6 +170,7 @@ function DriveScreen({ session }: { session: RobotSession }) {
             style={{ flex: 1 }}
             robotId={session.entry.id}
             follow={follow}
+            showLidar={showLidar}
             onFollowChange={(e) => setFollow(e.nativeEvent.follow)}
           />
         ) : (
@@ -241,6 +244,7 @@ function DriveScreen({ session }: { session: RobotSession }) {
           {isMap ? (
             <>
               <CameraSwitch on={showPip} onChange={setShowPip} />
+              <LidarSwitch on={showLidar} onChange={setShowLidar} />
               <VslamTrackingControls
                 vslam={vslam}
                 onToggleRun={() => (vslam.running ? session.vslam.pause() : session.vslam.start())}

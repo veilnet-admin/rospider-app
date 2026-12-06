@@ -17,6 +17,7 @@ import kotlin.math.sin
 
 class VslamMapRenderer : GLSurfaceView.Renderer {
   @Volatile var followRobot: Boolean = true
+  @Volatile var showLidar: Boolean = true
 
   private val camLock = Any()
   @Volatile private var activeRobotId: String = ""
@@ -44,18 +45,23 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
   // Shaders & GPU VBO handles
   private var pointProgram = 0
   private var lineProgram = 0
+  private var lidarProgram = 0
   private var pointMvpLoc = 0
   private var pointScaleLoc = 0
   private var lineMvpLoc = 0
   private var lineColorLoc = 0
+  private var lidarMvpLoc = 0
+  private var lidarScaleLoc = 0
+  private var lidarColorLoc = 0
 
-  // 0=grid, 1=staticPos, 2=staticCol, 3=activePos, 4=activeCol, 5=traj, 6=loops, 7=frustum
-  private val vbos = IntArray(8)
+  // 0=grid, 1=staticPos, 2=staticCol, 3=activePos, 4=activeCol, 5=traj, 6=loops, 7=frustum, 8=lidarRing
+  private val vbos = IntArray(9)
   private var gridVertCount = 0
   private var staticPointCount = 0
   private var activePointCount = 0
   private var trajCount = 0
   private var loopVertCount = 0
+  private var lidarPointCount = 0
 
   // Reusable off-heap upload scratch buffer capped at 4 MB for fast active submap updates;
   // larger rare static uploads use a transient direct buffer so tens of MB are not pinned idle.
@@ -75,6 +81,10 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
 
   fun setFollow(on: Boolean) {
     followRobot = on
+  }
+
+  fun setShowLidar(on: Boolean) {
+    showLidar = on
   }
 
   fun panByPixels(dx: Float, dy: Float) {
@@ -112,6 +122,11 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
     lineMvpLoc = GLES30.glGetUniformLocation(lineProgram, "uMvp")
     lineColorLoc = GLES30.glGetUniformLocation(lineProgram, "uColor")
 
+    lidarProgram = buildProgram(LIDAR_VS, LIDAR_FS)
+    lidarMvpLoc = GLES30.glGetUniformLocation(lidarProgram, "uMvp")
+    lidarScaleLoc = GLES30.glGetUniformLocation(lidarProgram, "uPointScale")
+    lidarColorLoc = GLES30.glGetUniformLocation(lidarProgram, "uColor")
+
     GLES30.glGenBuffers(vbos.size, vbos, 0)
     uploadGridVbo()
     renderedRobotId = ""
@@ -121,6 +136,7 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
     activePointCount = 0
     trajCount = 0
     loopVertCount = 0
+    lidarPointCount = 0
     lastFrameNs = System.nanoTime()
   }
 
@@ -146,12 +162,14 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
       activePointCount = 0
       trajCount = 0
       loopVertCount = 0
+      lidarPointCount = 0
       clearVbo(vbos[1], GLES30.GL_STATIC_DRAW)
       clearVbo(vbos[2], GLES30.GL_STATIC_DRAW)
       clearVbo(vbos[3], GLES30.GL_DYNAMIC_DRAW)
       clearVbo(vbos[4], GLES30.GL_DYNAMIC_DRAW)
       clearVbo(vbos[5], GLES30.GL_DYNAMIC_DRAW)
       clearVbo(vbos[6], GLES30.GL_DYNAMIC_DRAW)
+      clearVbo(vbos[8], GLES30.GL_DYNAMIC_DRAW)
       robotX = 0f; robotY = 0f; robotZ = 0.12f; robotYaw = 0f
       synchronized(camLock) {
         camTargetX = 0f; camTargetY = 0f; camYaw = 0f
@@ -210,7 +228,21 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
       drawLinesVbo(vbos[6], loopVertCount, GLES30.GL_LINES, 0.204f, 0.827f, 0.600f, 0.9f, 3.0f)
     }
 
-    // 5. Robot frustum marker
+    // 5. Live 360° LiDAR scan ring (#22d3ee)
+    if (showLidar && lidarPointCount > 0 && lidarProgram != 0 && vbos[8] != 0) {
+      GLES30.glUseProgram(lidarProgram)
+      GLES30.glUniformMatrix4fv(lidarMvpLoc, 1, false, mvpMatrix, 0)
+      GLES30.glUniform1f(lidarScaleLoc, height * 0.042f)
+      GLES30.glUniform4f(lidarColorLoc, 0.133f, 0.827f, 0.933f, 0.95f)
+      GLES30.glEnableVertexAttribArray(0)
+      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbos[8])
+      GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, 0)
+      GLES30.glDrawArrays(GLES30.GL_POINTS, 0, lidarPointCount)
+      GLES30.glDisableVertexAttribArray(0)
+      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+    }
+
+    // 6. Robot frustum marker
     drawRobotFrustum()
   }
 
@@ -302,7 +334,7 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
       return
     }
 
-    val headerBytes = 8 + 8 + 4 + 4 + 4 + 4 + 4 + 48
+    val headerBytes = 8 + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 48
     if (raw.size < headerBytes) return
     val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
 
@@ -313,6 +345,7 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
     val numActivePts = bb.int
     val numTraj = bb.int
     val numLoopVerts = bb.int
+    val numLidarPts = bb.int
 
     val r00 = bb.float; bb.float; bb.float
     val r10 = bb.float; bb.float; bb.float
@@ -322,14 +355,16 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
     val rz = bb.float
     val rYaw = atan2(r10, r00)
 
-    if (numStaticPts < 0 || numActivePts < 0 || numTraj < 0 || numLoopVerts < 0) return
+    if (numStaticPts < 0 || numActivePts < 0 || numTraj < 0 || numLoopVerts < 0 || numLidarPts < 0) return
     val staticPosBytesL = if (hasStatic) numStaticPts.toLong() * 12L else 0L
     val staticColBytesL = if (hasStatic) numStaticPts.toLong() * 4L else 0L
     val activePosBytesL = numActivePts.toLong() * 12L
     val activeColBytesL = numActivePts.toLong() * 4L
     val trajBytesL = numTraj.toLong() * 12L
     val loopBytesL = numLoopVerts.toLong() * 12L
-    val neededBytes = staticPosBytesL + staticColBytesL + activePosBytesL + activeColBytesL + trajBytesL + loopBytesL
+    val lidarBytesL = numLidarPts.toLong() * 12L
+    val neededBytes = staticPosBytesL + staticColBytesL + activePosBytesL + activeColBytesL +
+      trajBytesL + loopBytesL + lidarBytesL
     if (neededBytes > bb.remaining().toLong()) return
 
     if (rx.isFinite() && ry.isFinite() && rz.isFinite() && rYaw.isFinite()) {
@@ -381,10 +416,19 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
     val loopBytes = loopBytesL.toInt()
     if (numLoopVerts > 0) {
       uploadSliceToVbo(vbos[6], raw, cursor, loopBytes, GLES30.GL_DYNAMIC_DRAW)
+      cursor += loopBytes
     } else if (loopVertCount > 0) {
       clearVbo(vbos[6], GLES30.GL_DYNAMIC_DRAW)
     }
     loopVertCount = numLoopVerts
+
+    val lidarBytes = lidarBytesL.toInt()
+    if (numLidarPts > 0) {
+      uploadSliceToVbo(vbos[8], raw, cursor, lidarBytes, GLES30.GL_DYNAMIC_DRAW)
+    } else if (lidarPointCount > 0) {
+      clearVbo(vbos[8], GLES30.GL_DYNAMIC_DRAW)
+    }
+    lidarPointCount = numLidarPts
 
     lastSnapshotVersion = ver
   }
@@ -525,6 +569,27 @@ class VslamMapRenderer : GLSurfaceView.Renderer {
       uniform vec4 uColor;
       out vec4 fragColor;
       void main() {
+        fragColor = uColor;
+      }
+    """
+
+    private const val LIDAR_VS = """#version 300 es
+      layout(location = 0) in vec3 aPos;
+      uniform mat4 uMvp;
+      uniform float uPointScale;
+      void main() {
+        gl_Position = uMvp * vec4(aPos, 1.0);
+        gl_PointSize = clamp(uPointScale / max(gl_Position.w, 0.5), 4.0, 12.0);
+      }
+    """
+
+    private const val LIDAR_FS = """#version 300 es
+      precision mediump float;
+      uniform vec4 uColor;
+      out vec4 fragColor;
+      void main() {
+        vec2 c = gl_PointCoord - vec2(0.5);
+        if (dot(c, c) > 0.25) discard;
         fragColor = uColor;
       }
     """

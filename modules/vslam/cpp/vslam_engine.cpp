@@ -89,6 +89,7 @@ void VslamEngine::configure(const VslamConfig& cfg) {
   hasPrevOdom_ = false;
   hasLatestScan_ = false;
   latestScan_.pts.clear();
+  ++lidarSeq_;
   if (!backend_.keyframes().empty()) {
     backend_.buildLocalLidarMap(refLidarMap_, backend_.currentRobotPose(), 6);
   } else {
@@ -134,6 +135,7 @@ void VslamEngine::reset() {
   refLidarMap_.clear();
   latestScan_ = LidarScan2D{};
   hasLatestScan_ = false;
+  ++lidarSeq_;
   hasRefFrame_ = false;
   hasPrevOdom_ = false;
   T_world_base_ = SE3::identity();
@@ -228,6 +230,7 @@ void VslamEngine::ingestLaserScan(const RosLaserScan& scan) {
   if (!buildLidarScan2D(scan, T_base_lidar_, cfg_.minLidarM, cfg_.maxLidarM, parsed)) return;
   latestScan_ = parsed;
   hasLatestScan_ = true;
+  ++lidarSeq_;
   scanBuffer_.push_back(std::move(parsed));
   while (scanBuffer_.size() > kMaxScanBuffer) scanBuffer_.pop_front();
 }
@@ -542,26 +545,47 @@ VslamStats VslamEngine::getStats() const {
   return cachedStats_;
 }
 
+void VslamEngine::fillLidarRingLocked(RenderSnapshot& out) const {
+  out.lidarRing.clear();
+  if (!hasLatestScan_ || latestScan_.pts.empty() || !T_world_base_.isFinite()) return;
+  out.lidarRing.reserve(latestScan_.pts.size() * 3);
+  for (const auto& pt : latestScan_.pts) {
+    Vec3f pw = T_world_base_.transform({pt.x, pt.y, latestScan_.zHeight});
+    if (!pw.isFinite()) continue;
+    out.lidarRing.push_back(pw.x);
+    out.lidarRing.push_back(pw.y);
+    out.lidarRing.push_back(pw.z);
+  }
+}
+
 bool VslamEngine::getRenderSnapshotIfChanged(uint64_t lastVersion, RenderSnapshot& out) const {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (backend_.mapVersion() == lastVersion) return false;
+  uint64_t curVer = backend_.mapVersion() + lidarSeq_;
+  if (curVer == lastVersion) return false;
   backend_.extractRenderSnapshot(out, 2);
+  out.version = curVer;
+  fillLidarRingLocked(out);
   return true;
 }
 
 bool VslamEngine::getIncrementalRenderSnapshotIfChanged(
     uint64_t lastVersion, uint64_t lastStaticVersion, RenderSnapshot& out) const {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (backend_.mapVersion() == lastVersion && backend_.staticMapVersion() == lastStaticVersion) {
+  uint64_t curVer = backend_.mapVersion() + lidarSeq_;
+  if (curVer == lastVersion && backend_.staticMapVersion() == lastStaticVersion) {
     return false;
   }
   backend_.extractIncrementalRenderSnapshot(lastStaticVersion, out, 2);
+  out.version = curVer;
+  fillLidarRingLocked(out);
   return true;
 }
 
 void VslamEngine::getRenderSnapshot(RenderSnapshot& out) const {
   std::lock_guard<std::mutex> lock(mutex_);
   backend_.extractRenderSnapshot(out, 2);
+  out.version = backend_.mapVersion() + lidarSeq_;
+  fillLidarRingLocked(out);
 }
 
 bool VslamEngine::saveMap(const std::string& path) const {
@@ -580,6 +604,7 @@ bool VslamEngine::loadMap(const std::string& path) {
   refFrame_ = RgbdFrame{};
   latestScan_ = LidarScan2D{};
   hasLatestScan_ = false;
+  ++lidarSeq_;
   hasRefFrame_ = false;
   hasPrevOdom_ = false;
   T_world_base_ = backend_.currentRobotPose();

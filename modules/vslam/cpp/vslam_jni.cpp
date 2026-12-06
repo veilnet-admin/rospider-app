@@ -215,8 +215,10 @@ JNIEXPORT jbyteArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetRenderS
 
     const size_t trajVerts = snap.trajectory.size() / 3;
     const size_t loopVerts = snap.loopLines.size() / 3;
+    const size_t lidarVerts = snap.lidarRing.size() / 3;
     if (trajVerts > static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
-        loopVerts > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        loopVerts > static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
+        lidarVerts > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
       return nullptr;
     }
     const int32_t hasStaticFlag = hasStatic ? 1 : 0;
@@ -224,16 +226,18 @@ JNIEXPORT jbyteArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetRenderS
     const int32_t numActivePts = snap.numVoxels;
     const int32_t numTraj = static_cast<int32_t>(trajVerts);
     const int32_t numLoopVerts = static_cast<int32_t>(loopVerts);
+    const int32_t numLidarPts = static_cast<int32_t>(lidarVerts);
 
-    constexpr size_t kHeaderBytes = 8 + 8 + 4 + 4 + 4 + 4 + 4 + 12 * 4;  // 84 bytes
+    constexpr size_t kHeaderBytes = 8 + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 12 * 4;  // 88 bytes
     const uint64_t staticPosBytes = static_cast<uint64_t>(numStaticPts) * 12ULL;
     const uint64_t staticColBytes = static_cast<uint64_t>(numStaticPts) * 4ULL;
     const uint64_t activePosBytes = static_cast<uint64_t>(numActivePts) * 12ULL;
     const uint64_t activeColBytes = static_cast<uint64_t>(numActivePts) * 4ULL;
     const uint64_t trajBytes = static_cast<uint64_t>(numTraj) * 12ULL;
     const uint64_t loopBytes = static_cast<uint64_t>(numLoopVerts) * 12ULL;
-    const uint64_t totalBytes =
-        kHeaderBytes + staticPosBytes + staticColBytes + activePosBytes + activeColBytes + trajBytes + loopBytes;
+    const uint64_t lidarBytes = static_cast<uint64_t>(numLidarPts) * 12ULL;
+    const uint64_t totalBytes = kHeaderBytes + staticPosBytes + staticColBytes + activePosBytes +
+                                activeColBytes + trajBytes + loopBytes + lidarBytes;
     if (totalBytes > static_cast<uint64_t>(std::numeric_limits<jsize>::max())) return nullptr;
 
     uint8_t header[kHeaderBytes];
@@ -251,6 +255,7 @@ JNIEXPORT jbyteArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetRenderS
     putHdr(&numActivePts, 4);
     putHdr(&numTraj, 4);
     putHdr(&numLoopVerts, 4);
+    putHdr(&numLidarPts, 4);
     putHdr(snap.robotPose.R.m, 9 * 4);
     float t[3] = {snap.robotPose.t.x, snap.robotPose.t.y, snap.robotPose.t.z};
     putHdr(t, 3 * 4);
@@ -279,7 +284,8 @@ JNIEXPORT jbyteArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetRenderS
         !writeSlice(snap.positions.data(), activePosBytes) ||
         !writeSlice(snap.colors.data(), activeColBytes) ||
         !writeSlice(snap.trajectory.data(), trajBytes) ||
-        !writeSlice(snap.loopLines.data(), loopBytes)) {
+        !writeSlice(snap.loopLines.data(), loopBytes) ||
+        !writeSlice(snap.lidarRing.data(), lidarBytes)) {
       return nullptr;
     }
     return arr;

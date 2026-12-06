@@ -116,6 +116,10 @@ class VslamModule : Module() {
       Prop("follow") { view: VslamMapView, follow: Boolean ->
         view.setFollow(follow)
       }
+
+      Prop("showLidar") { view: VslamMapView, show: Boolean ->
+        view.setShowLidar(show)
+      }
     }
   }
 }

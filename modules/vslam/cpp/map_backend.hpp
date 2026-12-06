@@ -67,6 +67,7 @@ struct RenderSnapshot {
   std::vector<uint8_t> colors;         // r, g, b, a * numVoxels
   std::vector<float> trajectory;       // x, y, z * numKeyframes
   std::vector<float> loopLines;        // x0,y0,z0, x1,y1,z1 * numLoops
+  std::vector<float> lidarRing;        // x, y, z * numLidarPts (world frame, Z up)
   SE3 robotPose = SE3::identity();
   int numStaticVoxels = 0;
   int numVoxels = 0;

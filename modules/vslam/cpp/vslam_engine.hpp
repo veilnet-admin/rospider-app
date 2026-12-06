@@ -81,6 +81,7 @@ class VslamEngine {
   bool lookupImuAttitudeLocked(double stampSec, float& roll, float& pitch) const;
   bool integrateImuYawDeltaLocked(double t0, double t1, float& outDyaw) const;
   bool lookupLidarScanLocked(double stampSec, LidarScan2D& out) const;
+  void fillLidarRingLocked(RenderSnapshot& out) const;
   void processPairLocked(const RosImage& rgb, const RosImage& depth);
   void publishStatsLocked();
 
@@ -107,6 +108,7 @@ class VslamEngine {
   std::vector<LidarPoint2D> refLidarMap_;
   LidarScan2D latestScan_;
   bool hasLatestScan_ = false;
+  uint64_t lidarSeq_ = 0;
   SE3 T_world_base_ = SE3::identity();
   SE3 lastKfPoseBase_ = SE3::identity();
   bool hasPrevOdom_ = false;
