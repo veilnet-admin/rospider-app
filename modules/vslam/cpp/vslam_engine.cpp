@@ -226,6 +226,7 @@ void VslamEngine::ingestImu(const RosImu& imu) {
 
 void VslamEngine::ingestLaserScan(const RosLaserScan& scan) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (!running_) return;
   LidarScan2D parsed;
   if (!buildLidarScan2D(scan, T_base_lidar_, cfg_.minLidarM, cfg_.maxLidarM, parsed)) return;
   latestScan_ = parsed;
@@ -308,29 +309,32 @@ bool VslamEngine::lookupImuAttitudeLocked(double stampSec, float& roll, float& p
 
 bool VslamEngine::integrateImuYawDeltaLocked(double t0, double t1, float& outDyaw) const {
   outDyaw = 0.0f;
-  if (t1 <= t0 || (t1 - t0) > 1.0 || imuBuffer_.empty()) return false;
+  const double span = t1 - t0;
+  if (span <= 0.0 || span > 1.0 || imuBuffer_.empty()) return false;
 
   double acc = 0.0;
+  double covered = 0.0;
   double prevT = t0;
-  int used = 0;
   for (const auto& s : imuBuffer_) {
-    if (!s.hasGyro || !std::isfinite(s.gyroZ)) continue;
+    if (!s.hasGyro || !std::isfinite(s.gyroZ) || std::abs(s.gyroZ) > 15.0f) continue;
     if (s.stampSec <= t0) {
       prevT = s.stampSec;
       continue;
     }
-    if (s.stampSec > t1 + 0.02) break;
+    // Stop if sample is too far past t1 to meaningfully bracket [t0, t1]
+    if (s.stampSec > t1 + 0.15) break;
     double endT = std::min(s.stampSec, t1);
     double startT = std::max(prevT, t0);
     double dt = endT - startT;
     if (dt > 0.0 && dt <= 0.15) {
       float gz = (std::abs(s.gyroZ) < 0.003f) ? 0.0f : s.gyroZ;
       acc += static_cast<double>(gz) * dt;
-      ++used;
+      covered += dt;
     }
     prevT = s.stampSec;
+    if (s.stampSec >= t1) break;
   }
-  if (used == 0 || !std::isfinite(acc)) return false;
+  if (covered < 0.70 * span || !std::isfinite(acc)) return false;
   outDyaw = static_cast<float>(acc);
   return true;
 }
@@ -449,7 +453,9 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
   // Fuse 2D LiDAR scan-to-local-map alignment for planar (x, y, yaw) stability
   bool lidarOk = false;
   if (hasLidar && refLidarMap_.size() >= 16) {
-    const SE3& lidarInit = rgbdOk ? T_ref_cur_base : T_ref_cur_base_prior;
+    // Only initialize LiDAR ICP from RGB-D when visual features locked; otherwise use odom+gyro prior
+    // so a blank-wall RGB-D ICP slide cannot pull LiDAR outside its convergence basin.
+    const SE3& lidarInit = tr.usedVisual ? T_ref_cur_base : T_ref_cur_base_prior;
     float ir = 0, ip = 0, iy = 0;
     rpyFromRotation(lidarInit.R, ir, ip, iy);
 
@@ -481,8 +487,21 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
       }
     }
   } else if (hasLidar && refLidarMap_.empty()) {
-    // First LiDAR arrived after RGB-D init: seed reference map at current reference pose
-    downsampleScanForKeyframe(curLidar, refLidarMap_, 180);
+    // First LiDAR arrived after RGB-D init: transform scan into lastKfPoseBase_ frame before seeding
+    std::vector<LidarPoint2D> down;
+    downsampleScanForKeyframe(curLidar, down, 180);
+    float r = 0, p = 0, yaw = 0;
+    rpyFromRotation(T_ref_cur_base.R, r, p, yaw);
+    float c = std::cos(yaw), s = std::sin(yaw);
+    refLidarMap_.reserve(down.size());
+    for (const auto& pt : down) {
+      LidarPoint2D q;
+      q.x = c * pt.x - s * pt.y + T_ref_cur_base.t.x;
+      q.y = s * pt.x + c * pt.y + T_ref_cur_base.t.y;
+      q.nx = c * pt.nx - s * pt.ny;
+      q.ny = s * pt.nx + c * pt.ny;
+      refLidarMap_.push_back(q);
+    }
   }
 
   SE3 newWorldBase = lastKfPoseBase_ * T_ref_cur_base;

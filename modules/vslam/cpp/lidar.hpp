@@ -27,6 +27,7 @@ struct LidarMatchResult {
   float dyaw = 0.0f;
   int inliers = 0;
   float rmseM = 0.0f;
+  float minTransEig = 0.0f;
   bool ok = false;
 };
 

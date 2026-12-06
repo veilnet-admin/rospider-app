@@ -20,6 +20,14 @@ bool safeToUint32(double v, uint32_t& out) {
   return true;
 }
 
+bool safeToFloat(double v, float& out) {
+  if (!std::isfinite(v) || std::abs(v) > static_cast<double>(std::numeric_limits<float>::max())) {
+    return false;
+  }
+  out = static_cast<float>(v);
+  return std::isfinite(out);
+}
+
 double decodeFloat16(uint16_t h) {
   int sign = (h >> 15) & 1;
   int exp = (h >> 10) & 0x1F;
@@ -141,7 +149,7 @@ struct CborReader {
     return true;
   }
 
-  bool readBytes(std::vector<uint8_t>& out, uint64_t* outTag = nullptr) {
+  bool readBytes(std::vector<uint8_t>& out, uint64_t* outTag = nullptr, uint64_t maxBytes = kMaxImageBytes) {
     if (eof()) return false;
     uint8_t b = *p;
     if ((b >> 5) == 6) {
@@ -158,7 +166,7 @@ struct CborReader {
     if (major == 2) {
       uint64_t n = 0;
       if (!readUint(info, n)) return false;
-      if (n > kMaxImageBytes || static_cast<uint64_t>(end - p) < n) return false;
+      if (n > maxBytes || static_cast<uint64_t>(end - p) < n) return false;
       out.assign(p, p + n);
       p += n;
       return true;
@@ -166,7 +174,7 @@ struct CborReader {
     if (major == 4) {
       uint64_t n = 0;
       if (!readUint(info, n)) return false;
-      if (n > kMaxImageBytes || n > static_cast<uint64_t>(end - p)) return false;
+      if (n > maxBytes || n > static_cast<uint64_t>(end - p)) return false;
       out.resize(static_cast<size_t>(n));
       for (size_t i = 0; i < static_cast<size_t>(n); ++i) {
         double v = 0;
@@ -282,7 +290,7 @@ struct CborReader {
         p += 8;
         double d = 0.0;
         std::memcpy(&d, &bits, 8);
-        if (std::isfinite(d)) { out = static_cast<float>(d); isValid = true; }
+        if (safeToFloat(d, out)) isValid = true;
         return true;
       }
     }
@@ -296,7 +304,7 @@ struct CborReader {
     if ((b >> 5) == 6) {
       uint64_t tag = 0;
       std::vector<uint8_t> raw;
-      if (!readBytes(raw, &tag)) return false;
+      if (!readBytes(raw, &tag, kMaxLaserBeams * 8ULL)) return false;
       if (tag == 85 && (raw.size() % 4) == 0) {
         // RFC 8746 tag 85: IEEE 754 binary32 little-endian array
         size_t count = raw.size() / 4;
@@ -337,7 +345,8 @@ struct CborReader {
             for (int j = 0; j < 8; ++j) bits = (bits << 8) | raw[i * 8 + j];
             std::memcpy(&d, &bits, 8);
           }
-          out[i] = std::isfinite(d) ? static_cast<float>(d) : 0.0f;
+          float f = 0.0f;
+          out[i] = safeToFloat(d, f) ? f : 0.0f;
         }
         return true;
       }
@@ -455,18 +464,21 @@ bool parseImageCbor(CborReader& r, RosImage& img) {
   return img.width > 0 && img.height > 0 && !img.data.empty();
 }
 
-bool parseVec3Cbor(CborReader& r, Vec3f& v) {
+bool parseVec3Cbor(CborReader& r, Vec3f& v, bool* outHasZ = nullptr) {
   uint64_t c = 0;
   if (!r.readMapHeader(c)) return false;
+  bool hasZ = false;
   for (uint64_t i = 0; i < c; ++i) {
     std::string k;
     if (!r.readString(k)) return false;
     double val = 0;
-    if (k == "x") { if (!r.readNumber(val)) return false; v.x = static_cast<float>(val); }
-    else if (k == "y") { if (!r.readNumber(val)) return false; v.y = static_cast<float>(val); }
-    else if (k == "z") { if (!r.readNumber(val)) return false; v.z = static_cast<float>(val); }
+    float fv = 0;
+    if (k == "x") { if (!r.readNumber(val) || !safeToFloat(val, fv)) return false; v.x = fv; }
+    else if (k == "y") { if (!r.readNumber(val) || !safeToFloat(val, fv)) return false; v.y = fv; }
+    else if (k == "z") { if (!r.readNumber(val) || !safeToFloat(val, fv)) return false; v.z = fv; hasZ = true; }
     else { if (!r.skipItem()) return false; }
   }
+  if (outHasZ) *outHasZ = hasZ;
   return v.isFinite();
 }
 
@@ -537,11 +549,14 @@ bool parseImuCbor(CborReader& r, RosImu& imu) {
       if (!parseQuatCbor(r, imu.orientation)) return false;
     } else if (k == "angular_velocity") {
       Vec3f g;
-      if (!parseVec3Cbor(r, g)) return false;
-      imu.gyroX = g.x;
-      imu.gyroY = g.y;
-      imu.gyroZ = g.z;
-      imu.hasGyro = true;
+      bool hasZ = false;
+      if (!parseVec3Cbor(r, g, &hasZ)) return false;
+      if (hasZ) {
+        imu.gyroX = g.x;
+        imu.gyroY = g.y;
+        imu.gyroZ = g.z;
+        imu.hasGyro = true;
+      }
     } else {
       if (!r.skipItem()) return false;
     }
@@ -552,32 +567,38 @@ bool parseImuCbor(CborReader& r, RosImu& imu) {
 bool parseLaserScanCbor(CborReader& r, RosLaserScan& scan) {
   uint64_t c = 0;
   if (!r.readMapHeader(c)) return false;
+  bool hasAngleMin = false;
+  bool hasAngleInc = false;
   for (uint64_t i = 0; i < c; ++i) {
     std::string k;
     if (!r.readString(k)) return false;
     double v = 0.0;
+    float fv = 0.0f;
     if (k == "header") {
       if (!parseHeaderStampCbor(r, scan.stampSec)) return false;
     } else if (k == "angle_min") {
-      if (!r.readNumber(v)) return false;
-      scan.angleMin = static_cast<float>(v);
+      if (!r.readNumber(v) || !safeToFloat(v, fv)) return false;
+      scan.angleMin = fv;
+      hasAngleMin = true;
     } else if (k == "angle_increment") {
-      if (!r.readNumber(v)) return false;
-      scan.angleIncrement = static_cast<float>(v);
+      if (!r.readNumber(v) || !safeToFloat(v, fv)) return false;
+      scan.angleIncrement = fv;
+      hasAngleInc = true;
     } else if (k == "range_min") {
-      if (!r.readNumber(v)) return false;
-      scan.rangeMin = static_cast<float>(v);
+      if (!r.readNumber(v) || !safeToFloat(v, fv)) return false;
+      scan.rangeMin = fv;
     } else if (k == "range_max") {
-      if (!r.readNumber(v)) return false;
-      scan.rangeMax = static_cast<float>(v);
+      if (!r.readNumber(v) || !safeToFloat(v, fv)) return false;
+      scan.rangeMax = fv;
     } else if (k == "ranges") {
       if (!r.readFloatArray(scan.ranges)) return false;
     } else {
       if (!r.skipItem()) return false;
     }
   }
-  return !scan.ranges.empty() && std::isfinite(scan.angleMin) &&
-         std::isfinite(scan.angleIncrement) && std::abs(scan.angleIncrement) > 1e-6f;
+  return hasAngleMin && hasAngleInc && !scan.ranges.empty() &&
+         std::isfinite(scan.angleMin) && std::isfinite(scan.angleIncrement) &&
+         std::abs(scan.angleIncrement) > 1e-6f;
 }
 
 bool parseCameraInfoCbor(CborReader& r, RosCameraInfo& info) {
@@ -849,14 +870,15 @@ bool parseRosbridgeJson(const std::string& json, const TopicNames& topics, Parse
     size_t gs = 0, ge = 0;
     if (findJsonBlock(json, "angular_velocity", ms, gs, ge) && ge <= me) {
       double gx = 0, gy = 0, gz = 0;
-      bool okX = findJsonNumber(json, "x", gs, ge, gx);
-      bool okY = findJsonNumber(json, "y", gs, ge, gy);
+      findJsonNumber(json, "x", gs, ge, gx);
+      findJsonNumber(json, "y", gs, ge, gy);
       bool okZ = findJsonNumber(json, "z", gs, ge, gz);
-      if (okX || okY || okZ) {
-        out.imu.gyroX = static_cast<float>(gx);
-        out.imu.gyroY = static_cast<float>(gy);
-        out.imu.gyroZ = static_cast<float>(gz);
-        out.imu.hasGyro = std::isfinite(out.imu.gyroX) && std::isfinite(out.imu.gyroY) && std::isfinite(out.imu.gyroZ);
+      float fgx = 0, fgy = 0, fgz = 0;
+      if (okZ && safeToFloat(gx, fgx) && safeToFloat(gy, fgy) && safeToFloat(gz, fgz)) {
+        out.imu.gyroX = fgx;
+        out.imu.gyroY = fgy;
+        out.imu.gyroZ = fgz;
+        out.imu.hasGyro = true;
       }
     }
     return out.imu.orientation.isFinite();
@@ -865,20 +887,29 @@ bool parseRosbridgeJson(const std::string& json, const TopicNames& topics, Parse
   if (kind == ParsedTopicKind::LaserScan) {
     parseStamp(out.scan.stampSec);
     double aMin = 0, aInc = 0, rMin = 0, rMax = 0;
-    if (!findJsonNumber(json, "angle_min", ms, me, aMin)) return false;
-    if (!findJsonNumber(json, "angle_increment", ms, me, aInc) || std::abs(aInc) < 1e-6) return false;
-    findJsonNumber(json, "range_min", ms, me, rMin);
-    findJsonNumber(json, "range_max", ms, me, rMax);
-    out.scan.angleMin = static_cast<float>(aMin);
-    out.scan.angleIncrement = static_cast<float>(aInc);
-    out.scan.rangeMin = static_cast<float>(rMin);
-    out.scan.rangeMax = static_cast<float>(rMax);
+    if (!findJsonNumber(json, "angle_min", ms, me, aMin) || !safeToFloat(aMin, out.scan.angleMin)) return false;
+    if (!findJsonNumber(json, "angle_increment", ms, me, aInc) || !safeToFloat(aInc, out.scan.angleIncrement) ||
+        std::abs(out.scan.angleIncrement) < 1e-6f) {
+      return false;
+    }
+    if (findJsonNumber(json, "range_min", ms, me, rMin)) {
+      if (!safeToFloat(rMin, out.scan.rangeMin)) return false;
+    }
+    if (findJsonNumber(json, "range_max", ms, me, rMax)) {
+      if (!safeToFloat(rMax, out.scan.rangeMax)) return false;
+    }
 
     size_t rp = json.find("\"ranges\"", ms);
     if (rp == std::string::npos || rp >= me) return false;
-    size_t lb = json.find('[', rp);
-    size_t rb = (lb == std::string::npos) ? std::string::npos : json.find(']', lb);
-    if (lb == std::string::npos || rb == std::string::npos || rb > me) return false;
+    size_t pos = rp + 8;
+    while (pos < me && isWs(json[pos])) ++pos;
+    if (pos >= me || json[pos] != ':') return false;
+    ++pos;
+    while (pos < me && isWs(json[pos])) ++pos;
+    if (pos >= me || json[pos] != '[') return false;
+    size_t lb = pos;
+    size_t rb = json.find(']', lb);
+    if (rb == std::string::npos || rb > me) return false;
 
     out.scan.ranges.clear();
     const char* cur = json.c_str() + lb + 1;
@@ -891,10 +922,11 @@ bool parseRosbridgeJson(const std::string& json, const TopicNames& topics, Parse
       if (tokEnd == cur) break;
       char* next = nullptr;
       double val = std::strtod(cur, &next);
-      if (next == tokEnd && std::isfinite(val)) {
-        out.scan.ranges.push_back(static_cast<float>(val));
+      float fval = 0.0f;
+      if (next == tokEnd && safeToFloat(val, fval)) {
+        out.scan.ranges.push_back(fval);
       } else {
-        // null, NaN, Infinity -> 0.0f invalid sentinel
+        // null, NaN, Infinity, or out-of-float-range -> 0.0f invalid sentinel
         out.scan.ranges.push_back(0.0f);
       }
       cur = tokEnd;

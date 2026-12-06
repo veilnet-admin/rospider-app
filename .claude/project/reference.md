@@ -7,8 +7,8 @@
   (`commands.ts`), one robot's session (`session.ts`), VSLAM session controller (`vslam.ts`),
   the fleet (`fleet.ts`, `fleetStore.ts`, `fleetStorage.ts`), the React glue (`FleetProvider.tsx`),
   the add checks (`probe.ts`) and readings (`telemetry.ts`).
-- `modules/vslam/`: local Android Expo native module (`rospider-vslam`) holding the C++17 RGB-D
-  VSLAM engine (`cpp/`), JNI bridge, dedicated OkHttp CBOR WebSocket client, saved maps / `.ply`
+- `modules/vslam/`: local Android Expo native module (`rospider-vslam`) holding the C++17 RGB-D +
+  LiDAR VSLAM engine (`cpp/`), JNI bridge, dedicated OkHttp CBOR WebSocket client, saved maps / `.ply`
   export, and OpenGL ES 3.0 top-down 3rd-person 3D map view.
 - `src/motion/`: pure input shaping (`shaping.ts`), and the arm's joints (`armJoints.ts`: its
   kinematics, the safe-pose check and the follower the thumbwheels drive).

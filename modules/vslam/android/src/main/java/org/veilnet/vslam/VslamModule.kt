@@ -117,8 +117,8 @@ class VslamModule : Module() {
         view.setFollow(follow)
       }
 
-      Prop("showLidar") { view: VslamMapView, show: Boolean ->
-        view.setShowLidar(show)
+      Prop("showLidar") { view: VslamMapView, show: Boolean? ->
+        view.setShowLidar(show ?: true)
       }
     }
   }

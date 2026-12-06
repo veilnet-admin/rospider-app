@@ -306,13 +306,13 @@ bool MapBackend::tryDetectLoopClosure(int curKfIdx) {
   }
 
   // 2. 360-degree heading-invariant 2D LiDAR loop closure (works even on 180 deg reversed revisits)
-  if (cur.lidarPts.size() >= 24) {
+  if (cur.lidarPts.size() >= 32) {
     struct CandDist { int idx; float distSq; };
     std::vector<CandDist> nearCands;
     const float maxDistSq = kMaxLoopSearchDistM * kMaxLoopSearchDistM;
     for (int j = 0; j <= curKfIdx - kMinLoopGap; ++j) {
       const Keyframe& cand = keyframes_[j];
-      if (cand.lidarPts.size() < 24) continue;
+      if (cand.lidarPts.size() < 32) continue;
       float dx = cur.T_world_base.t.x - cand.T_world_base.t.x;
       float dy = cur.T_world_base.t.y - cand.T_world_base.t.y;
       float d2 = dx * dx + dy * dy;
@@ -339,7 +339,8 @@ bool MapBackend::tryDetectLoopClosure(int curKfIdx) {
         LidarMatchResult res;
         if (matchScanLoopClosure360(cand.lidarPts, curScan, expected.t.x, expected.t.y, eyaw, res)) {
           float driftErr = std::hypot(res.dx - expected.t.x, res.dy - expected.t.y);
-          if (driftErr < 1.8f) {
+          float yawDrift = std::abs(wrapAngleDiff(res.dyaw, eyaw));
+          if (driftErr < 1.8f && yawDrift < 1.0f) {
             if (bestCand < 0 || res.inliers > bestRes.inliers ||
                 (res.inliers == bestRes.inliers && res.rmseM < bestRes.rmseM)) {
               bestCand = cd.idx;
@@ -748,18 +749,20 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
     for (int x = 2; x < frame.width - 2; x += kFuseStep) {
       const size_t idx = static_cast<size_t>(y) * frame.width + x;
       const float z = frame.depth[idx];
-      if (z <= 0.0f) continue;
+      if (!std::isfinite(z) || z <= 0.0f) continue;
 
       const Vec3f& vCam = frame.vertices[idx];
+      if (!vCam.isFinite()) continue;
       const Vec3f& nCam = frame.normals[idx];
-      if (nCam.normSq() > 0.5f) {
+      const bool validNormal = nCam.isFinite() && nCam.normSq() > 0.5f;
+      if (validNormal) {
         float rayLen = vCam.norm();
         if (rayLen > 1e-4f && std::abs(vCam.dot(nCam)) < 0.20f * rayLen) continue;
       }
 
       Vec3f pSm = T_sm_cam.transform(vCam);
       if (!pSm.isFinite()) continue;
-      Vec3f nSm = T_sm_cam.R * nCam;
+      Vec3f nSm = validNormal ? (T_sm_cam.R * nCam) : Vec3f{0.0f, 0.0f, 1.0f};
 
       VoxelKey key{
           quantize(pSm.x, invVoxelSize_),
@@ -798,13 +801,13 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
         Voxel& v = it->second;
         // Depth-confidence weighting: crisp close pixels dominate noisy far pixels while
         // v.weight stays a true hit count so minWeight=2 speckle filtering remains exact.
-        float obsConf = std::clamp(2.25f / (z * z), 0.35f, 3.0f);
+        float obsConf = std::clamp(2.25f / std::max(z * z, 1e-4f), 0.35f, 3.0f);
         uint16_t nw = static_cast<uint16_t>(std::min<int>(kMaxVoxelWeight, v.weight + 1));
         float alpha = obsConf / (static_cast<float>(v.weight) + obsConf);
         v.x += (pSm.x - v.x) * alpha;
         v.y += (pSm.y - v.y) * alpha;
         v.z += (pSm.z - v.z) * alpha;
-        if (nSm.normSq() > 0.5f) {
+        if (validNormal && nSm.isFinite() && nSm.normSq() > 0.5f) {
           v.nx += (nSm.x - v.nx) * alpha;
           v.ny += (nSm.y - v.ny) * alpha;
           v.nz += (nSm.z - v.nz) * alpha;

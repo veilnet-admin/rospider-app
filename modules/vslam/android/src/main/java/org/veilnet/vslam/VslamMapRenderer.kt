@@ -17,7 +17,7 @@ import kotlin.math.sin
 
 class VslamMapRenderer : GLSurfaceView.Renderer {
   @Volatile var followRobot: Boolean = true
-  @Volatile var showLidar: Boolean = true
+  @Volatile private var showLidar: Boolean = true
 
   private val camLock = Any()
   @Volatile private var activeRobotId: String = ""

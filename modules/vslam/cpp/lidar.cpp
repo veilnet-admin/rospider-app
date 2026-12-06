@@ -13,8 +13,9 @@ namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTwoPi = 2.0f * kPi;
 
-inline int64_t packCell2D(int32_t cx, int32_t cy) {
-  return (static_cast<int64_t>(cx) << 32) ^ static_cast<uint32_t>(cy);
+inline uint64_t packCell2D(int32_t cx, int32_t cy) {
+  return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
+         static_cast<uint64_t>(static_cast<uint32_t>(cy));
 }
 
 inline int32_t quant2D(float v, float invCell) {
@@ -23,9 +24,8 @@ inline int32_t quant2D(float v, float invCell) {
 }
 
 inline float wrapPi(float a) {
-  while (a > kPi) a -= kTwoPi;
-  while (a < -kPi) a += kTwoPi;
-  return a;
+  if (!std::isfinite(a)) return 0.0f;
+  return std::remainder(a, kTwoPi);
 }
 
 bool solveSPD3x3(const double A[3][3], const double b[3], double x[3]) {
@@ -59,7 +59,7 @@ bool solveSPD3x3(const double A[3][3], const double b[3], double x[3]) {
 
 struct SpatialGrid2D {
   float invCell = 5.0f;
-  std::unordered_map<int64_t, uint32_t> head;
+  std::unordered_map<uint64_t, uint32_t> head;
   std::vector<uint32_t> next;
 
   void build(const std::vector<LidarPoint2D>& pts, float cellSize) {
@@ -68,7 +68,7 @@ struct SpatialGrid2D {
     head.reserve(pts.size());
     next.assign(pts.size(), UINT32_MAX);
     for (uint32_t i = 0; i < static_cast<uint32_t>(pts.size()); ++i) {
-      int64_t k = packCell2D(quant2D(pts[i].x, invCell), quant2D(pts[i].y, invCell));
+      uint64_t k = packCell2D(quant2D(pts[i].x, invCell), quant2D(pts[i].y, invCell));
       auto it = head.find(k);
       if (it == head.end()) {
         head.emplace(k, i);
@@ -121,10 +121,14 @@ bool buildLidarScan2D(
     return false;
   }
 
+  if (!std::isfinite(minRangeM) || !std::isfinite(maxRangeM) || maxRangeM <= 0.05f) {
+    return false;
+  }
   float rMin = std::max(0.05f, minRangeM);
   if (std::isfinite(raw.rangeMin) && raw.rangeMin > rMin) rMin = raw.rangeMin;
-  float rMax = std::max(rMin + 0.1f, maxRangeM);
-  if (std::isfinite(raw.rangeMax) && raw.rangeMax > rMin) rMax = std::min(rMax, raw.rangeMax);
+  float rMax = maxRangeM;
+  if (std::isfinite(raw.rangeMax) && raw.rangeMax > 0.0f) rMax = std::min(rMax, raw.rangeMax);
+  if (!std::isfinite(rMin) || !std::isfinite(rMax) || rMin >= rMax) return false;
 
   const size_t N = raw.ranges.size();
   std::vector<LidarPoint2D> dense;
@@ -171,8 +175,8 @@ bool buildLidarScan2D(
     if (len > 0.01f) {
       float nx = -ty / len;
       float ny = tx / len;
-      // Orient normal toward the robot origin
-      if (nx * (-p.x) + ny * (-p.y) < 0.0f) {
+      // Orient normal toward the LiDAR sensor origin
+      if (nx * (T_base_lidar.t.x - p.x) + ny * (T_base_lidar.t.y - p.y) < 0.0f) {
         nx = -nx;
         ny = -ny;
       }
@@ -240,12 +244,14 @@ bool matchScanToReference2D(
   float bestTx = tx, bestTy = ty, bestYaw = yaw;
   int bestInliers = 0;
   float bestRmse = 1e9f;
+  float bestMinTransEig = 0.0f;
 
   const float maxDistSq = maxCorrDistM * maxCorrDistM;
   constexpr float kHuber = 0.05f;
   const int minInliers = std::max(16, static_cast<int>(curScan.pts.size() / 4));
 
-  for (int iter = 0; iter < maxIters; ++iter) {
+  // Run maxIters GN updates + 1 final evaluation pass at the post-step pose
+  for (int iter = 0; iter <= maxIters; ++iter) {
     const float c = std::cos(yaw);
     const float s = std::sin(yaw);
 
@@ -305,13 +311,22 @@ bool matchScanToReference2D(
 
     if (inliers < minInliers) break;
     const float rmse = static_cast<float>(std::sqrt(sqErr / inliers));
-    if (rmse < bestRmse || (inliers > bestInliers && rmse < bestRmse * 1.05f)) {
+    const double trH = H[0][0] + H[1][1];
+    const double diffH = H[0][0] - H[1][1];
+    const double minEig = 0.5 * (trH - std::sqrt(diffH * diffH + 4.0 * H[0][1] * H[0][1]));
+
+    const bool betterRmse = (rmse < bestRmse) && (inliers >= (bestInliers * 85) / 100);
+    const bool betterSupport = (inliers > bestInliers) && (rmse < bestRmse * 1.05f);
+    if (bestInliers == 0 || betterRmse || betterSupport) {
       bestTx = tx;
       bestTy = ty;
       bestYaw = yaw;
       bestInliers = inliers;
       bestRmse = rmse;
+      bestMinTransEig = static_cast<float>(std::max(0.0, minEig));
     }
+
+    if (iter == maxIters) break;
 
     for (int a = 0; a < 3; ++a) {
       for (int b = 0; b < a; ++b) H[a][b] = H[b][a];
@@ -331,7 +346,6 @@ bool matchScanToReference2D(
     if (std::sqrt(dtx * dtx + dty * dty) + std::abs(dth) < 1e-4f) break;
   }
 
-  // Final evaluation at best/converged pose when last iteration took a step
   if (bestInliers >= minInliers && bestRmse < 0.08f &&
       std::isfinite(bestTx) && std::isfinite(bestTy) && std::isfinite(bestYaw)) {
     out.dx = bestTx;
@@ -339,6 +353,7 @@ bool matchScanToReference2D(
     out.dyaw = bestYaw;
     out.inliers = bestInliers;
     out.rmseM = bestRmse;
+    out.minTransEig = bestMinTransEig;
     out.ok = true;
     return true;
   }
@@ -353,7 +368,7 @@ bool matchScanLoopClosure360(
     float initDyaw,
     LidarMatchResult& out) {
   out = LidarMatchResult{};
-  if (candPts.size() < 24 || curScan.pts.size() < 24 ||
+  if (candPts.size() < 32 || curScan.pts.size() < 32 ||
       !std::isfinite(initDx) || !std::isfinite(initDy) || !std::isfinite(initDyaw)) {
     return false;
   }
@@ -361,7 +376,7 @@ bool matchScanLoopClosure360(
   // Build coarse 2D score table (14 cm cells, center=2, 4-neighbors=1)
   constexpr float kCoarseCell = 0.14f;
   const float invCell = 1.0f / kCoarseCell;
-  std::unordered_map<int64_t, uint8_t> occ;
+  std::unordered_map<uint64_t, uint8_t> occ;
   occ.reserve(candPts.size() * 4);
   for (const auto& p : candPts) {
     int32_t cx = quant2D(p.x, invCell);
@@ -386,7 +401,7 @@ bool matchScanLoopClosure360(
   };
   constexpr int kNumYaws = 24;
   std::vector<Hyp> hyps;
-  hyps.reserve(kNumYaws * 9);
+  hyps.reserve(kNumYaws);
 
   // Evaluate 24 headings x 3x3 local translation offsets (±0.40 m around prior)
   for (int yi = 0; yi < kNumYaws; ++yi) {
@@ -394,7 +409,6 @@ bool matchScanLoopClosure360(
     const float c = std::cos(yaw);
     const float s = std::sin(yaw);
 
-    // Pre-rotate query points once per yaw angle
     std::vector<std::pair<float, float>> rot(query.size());
     for (size_t i = 0; i < query.size(); ++i) {
       rot[i] = {c * query[i].x - s * query[i].y, s * query[i].x + c * query[i].y};
@@ -424,29 +438,50 @@ bool matchScanLoopClosure360(
   std::sort(hyps.begin(), hyps.end(), [](const Hyp& a, const Hyp& b) { return a.score > b.score; });
 
   const int minLoopInliers = std::max(32, static_cast<int>((curScan.pts.size() * 45) / 100));
-  LidarMatchResult bestMatch;
+  constexpr float kMinCorridorTransEig = 6.0f;  // rejects rank-deficient straight corridors
 
-  // Refine top 3 distinct yaw hypotheses via full point-to-line ICP
-  int tested = 0;
-  for (size_t i = 0; i < hyps.size() && tested < 3; ++i) {
+  // Refine up to 4 well-separated yaw peaks so symmetric rooms are detected and rejected cleanly
+  std::vector<float> testedYaws;
+  std::vector<LidarMatchResult> accepted;
+  for (size_t i = 0; i < hyps.size() && testedYaws.size() < 4; ++i) {
     if (hyps[i].score < static_cast<int>(query.size()) / 3) break;
-    LidarMatchResult res;
-    if (matchScanToReference2D(candPts, curScan, hyps[i].dx, hyps[i].dy, hyps[i].yaw, 0.45f, 14, res)) {
-      if (res.inliers >= minLoopInliers && res.rmseM < 0.055f) {
-        if (!bestMatch.ok || res.inliers > bestMatch.inliers ||
-            (res.inliers == bestMatch.inliers && res.rmseM < bestMatch.rmseM)) {
-          bestMatch = res;
-        }
+    bool tooClose = false;
+    for (float ty : testedYaws) {
+      if (std::abs(wrapPi(hyps[i].yaw - ty)) < 0.40f) {
+        tooClose = true;
+        break;
       }
     }
-    ++tested;
+    if (tooClose) continue;
+    testedYaws.push_back(hyps[i].yaw);
+
+    LidarMatchResult res;
+    if (matchScanToReference2D(candPts, curScan, hyps[i].dx, hyps[i].dy, hyps[i].yaw, 0.45f, 14, res)) {
+      if (res.inliers >= minLoopInliers && res.rmseM < 0.055f && res.minTransEig >= kMinCorridorTransEig) {
+        accepted.push_back(res);
+      }
+    }
   }
 
-  if (bestMatch.ok) {
-    out = bestMatch;
-    return true;
+  if (accepted.empty()) return false;
+
+  std::sort(accepted.begin(), accepted.end(), [](const LidarMatchResult& a, const LidarMatchResult& b) {
+    if (a.inliers != b.inliers) return a.inliers > b.inliers;
+    return a.rmseM < b.rmseM;
+  });
+
+  const LidarMatchResult& best = accepted[0];
+  // Reject rotationally ambiguous symmetric rooms where a distinct heading matches nearly as well
+  for (size_t i = 1; i < accepted.size(); ++i) {
+    if (std::abs(wrapPi(accepted[i].dyaw - best.dyaw)) > 0.35f &&
+        accepted[i].inliers >= (best.inliers * 90) / 100 &&
+        accepted[i].rmseM <= best.rmseM * 1.15f + 0.005f) {
+      return false;
+    }
   }
-  return false;
+
+  out = best;
+  return true;
 }
 
 }  // namespace vslam

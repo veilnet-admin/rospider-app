@@ -192,7 +192,7 @@ function DriveScreen({ session }: { session: RobotSession }) {
         />
       )}
 
-      <YStack position="absolute" t={EDGE} l={EDGE} r={EDGE * 2 + LIDAR_W} gap="2.5" items="flex-start" pointerEvents="box-none">
+      <YStack position="absolute" t={EDGE} l={EDGE} r={mapsOpen ? EDGE * 2 + 348 : EDGE * 2 + LIDAR_W} gap="2.5" items="flex-start" pointerEvents="box-none">
         <XStack flexWrap="wrap" gap="2.5" pointerEvents="box-none">
           <ChipGroup
             label="Feed"

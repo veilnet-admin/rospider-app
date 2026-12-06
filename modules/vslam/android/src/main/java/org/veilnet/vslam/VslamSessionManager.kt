@@ -88,6 +88,7 @@ class VslamRobotSession(val robotId: String) {
     Thread(r, "vslam-reconn-$robotId").apply { isDaemon = true }
   }
   private val pendingCbor = AtomicInteger(0)
+  private val pendingSmallCbor = AtomicInteger(0)
   private val pendingJson = AtomicInteger(0)
   private val active = AtomicBoolean(false)
   private val destroyed = AtomicBoolean(false)
@@ -241,21 +242,26 @@ class VslamRobotSession(val robotId: String) {
       override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
         if (!active.get() || destroyed.get()) return
         synchronized(stateLock) { if (ws !== webSocket) return }
-        if (pendingCbor.incrementAndGet() > 5) {
-          pendingCbor.decrementAndGet()
+        // Give small CBOR packets (e.g. 2-4 KB LaserScan) their own budget so RGB/Depth bursts never starve LiDAR
+        val isSmall = bytes.size <= 16_384
+        val counter = if (isSmall) pendingSmallCbor else pendingCbor
+        val limit = if (isSmall) 16 else 4
+        if (counter.incrementAndGet() > limit) {
+          counter.decrementAndGet()
           return
         }
         val raw = bytes.toByteArray()
         try {
           worker.execute {
             try {
+              if (!active.get() || destroyed.get()) return@execute
               withNativeHandle(Unit) { h -> VslamNative.nativeIngestCbor(h, raw, raw.size) }
             } finally {
-              pendingCbor.decrementAndGet()
+              counter.decrementAndGet()
             }
           }
         } catch (_: RejectedExecutionException) {
-          pendingCbor.decrementAndGet()
+          counter.decrementAndGet()
         }
       }
 
@@ -269,6 +275,7 @@ class VslamRobotSession(val robotId: String) {
         try {
           worker.execute {
             try {
+              if (!active.get() || destroyed.get()) return@execute
               withNativeHandle(Unit) { h -> VslamNative.nativeIngestJson(h, text) }
             } finally {
               pendingJson.decrementAndGet()

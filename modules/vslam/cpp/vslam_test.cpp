@@ -986,6 +986,48 @@ void testLaserScanAndImuGyroParsingAnd2dIcp() {
   CHECK(loopPosErr < 0.025f);
   CHECK(loopYawErrDeg < 1.0f);
 
+  // 3b. Adversarial JSON/CBOR LaserScan & partial IMU angular_velocity checks
+  {
+    // "ranges": null must NOT fall through into "intensities": [...]
+    std::string nullRanges =
+        R"({"op":"publish","topic":"/scan_raw","msg":{"angle_min":0.0,"angle_increment":0.02,"ranges":null,"intensities":[1.0,2.0,3.0]}})";
+    ParsedMessage pmBad;
+    CHECK(!parseRosbridgeJson(nullRanges, topics, pmBad));
+
+    // Double > FLT_MAX must not leak Inf into angle_increment
+    std::string infAngle =
+        R"({"op":"publish","topic":"/scan_raw","msg":{"angle_min":0.0,"angle_increment":1e100,"ranges":[1.0,2.0]}})";
+    CHECK(!parseRosbridgeJson(infAngle, topics, pmBad));
+
+    // Partial angular_velocity without valid z must NOT set hasGyro = true
+    std::string partialGyro =
+        R"({"op":"publish","topic":"/imu","msg":{"orientation":{"x":0,"y":0,"z":0,"w":1},"angular_velocity":{"x":0.1,"y":0.2,"z":null}}})";
+    ParsedMessage pmPartImu;
+    CHECK(parseRosbridgeJson(partialGyro, topics, pmPartImu));
+    CHECK(!pmPartImu.imu.hasGyro);
+
+    // Symmetric rectangular room & parallel corridor must be rejected by 360 loop matcher (no false loops!)
+    LidarScan2D symScan;
+    symScan.stampSec = 1.0;
+    for (int i = 0; i < 120; ++i) {
+      float t = -2.0f + 4.0f * (static_cast<float>(i) / 119.0f);
+      symScan.pts.push_back({t, 1.5f, 0.0f, -1.0f});
+      symScan.pts.push_back({t, -1.5f, 0.0f, 1.0f});
+    }
+    // Straight parallel corridor (unconstrained X axis): must reject!
+    LidarMatchResult corrRes;
+    CHECK(!matchScanLoopClosure360(symScan.pts, symScan, 0.0f, 0.0f, 0.0f, corrRes));
+
+    // Perfectly symmetric 4m x 3m box: 0 deg and 180 deg match identically -> ambiguous -> must reject!
+    for (int i = 0; i < 80; ++i) {
+      float t = -1.5f + 3.0f * (static_cast<float>(i) / 79.0f);
+      symScan.pts.push_back({2.0f, t, -1.0f, 0.0f});
+      symScan.pts.push_back({-2.0f, t, 1.0f, 0.0f});
+    }
+    LidarMatchResult symRes;
+    CHECK(!matchScanLoopClosure360(symScan.pts, symScan, 0.0f, 0.0f, 0.0f, symRes));
+  }
+
   std::printf("[PASS] testLaserScanAndImuGyroParsingAnd2dIcp\n");
 }
 
@@ -1149,7 +1191,16 @@ void testFusionQualityOptimizations() {
   CHECK(snap.colors[2] >= 140);
   CHECK(snap.colors[0] <= 60);
 
-  // 2. Fast-spin guard in VslamEngine: rapid > 0.25 rad/frame turn skips RGB-D fusion (no ghost smear)
+  // 1b. Non-finite depth / normal in fuseFrame must be skipped safely without NaN poisoning
+  {
+    RgbdFrame bad = makeTinyFrame(std::numeric_limits<float>::quiet_NaN(), Vec3f{0, 0, -1}, 10, 20, 30);
+    backend.fuseFrame(bad, SE3::identity());
+    RgbdFrame badNorm = makeTinyFrame(1.5f, Vec3f{std::numeric_limits<float>::quiet_NaN(), 0, -1}, 10, 20, 30);
+    backend.fuseFrame(badNorm, SE3{Mat3f::identity(), Vec3f{1.0f, 0.0f, 0.0f}});
+    CHECK(backend.totalVoxels() == 2);
+  }
+
+  // 2. Fast-spin guard & stationary fusion throttle in VslamEngine
   VslamEngine eng;
   VslamConfig cfg;
   cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu", "/scan_raw"};
@@ -1182,7 +1233,61 @@ void testFusionQualityOptimizations() {
   CHECK(eng.getStats().status == TrackingStatus::Tracking);
   CHECK(eng.getStats().voxelCount == voxelsAfterInit);
 
-  // 3. Live 360-degree LiDAR ring in RenderSnapshot (world frame) + cleared on reset
+  // Stationary fusion throttle: after 3 stationary frames, frame 4 must skip fuseFrame (version unchanged!)
+  // First send frames without LiDAR so lidarSeq_ does not bump version
+  {
+    VslamEngine statEng;
+    statEng.configure(cfg);
+    statEng.start();
+    auto feedStatic = [&](double t) {
+      statEng.ingestOdom({t, SE3::identity()});
+      std::vector<uint8_t> bgr, dep;
+      renderSyntheticRgbd(T_bc, fullK, bgr, dep);
+      statEng.ingestRgbImage({t, 640, 400, 1920, "bgr8", std::move(bgr)});
+      statEng.ingestDepthImage({t, 640, 400, 1280, "mono16", std::move(dep)});
+    };
+    feedStatic(1.0);  // init (kf 0)
+    feedStatic(1.1);  // stationaryFrames_=1 (fused)
+    feedStatic(1.2);  // stationaryFrames_=2 (fused)
+    feedStatic(1.3);  // stationaryFrames_=3 (fused)
+    RenderSnapshot s3;
+    statEng.getRenderSnapshot(s3);
+    feedStatic(1.4);  // stationaryFrames_=4 -> fused (4%4==0)
+    RenderSnapshot s4;
+    statEng.getRenderSnapshot(s4);
+    CHECK(s4.version > s3.version);
+    feedStatic(1.5);  // stationaryFrames_=5 -> THROTTLED (no fuseFrame, version unchanged!)
+    RenderSnapshot s5;
+    statEng.getRenderSnapshot(s5);
+    CHECK(s5.version == s4.version);
+  }
+
+  // First LiDAR arriving AFTER RGB-D init + robot motion must be transformed into lastKfPoseBase_ frame
+  // without snapping the robot pose back to origin!
+  {
+    VslamEngine lateEng;
+    lateEng.configure(cfg);
+    lateEng.start();
+    auto feedRgbdOnly = [&](double t, const SE3& p) {
+      lateEng.ingestOdom({t, p});
+      std::vector<uint8_t> bgr, dep;
+      renderSyntheticRgbd(p * T_bc, fullK, bgr, dep);
+      lateEng.ingestRgbImage({t, 640, 400, 1920, "bgr8", std::move(bgr)});
+      lateEng.ingestDepthImage({t, 640, 400, 1280, "mono16", std::move(dep)});
+    };
+    feedRgbdOnly(1.0, SE3::identity());
+    SE3 p1{Mat3f::identity(), Vec3f{0.12f, 0.0f, 0.0f}};
+    // LiDAR arrives late at frame 1 (after moving +12 cm from kf 0)
+    lateEng.ingestLaserScan(renderSyntheticLaserScan(1.1, p1, T_bl));
+    feedRgbdOnly(1.1, p1);
+    SE3 p2{Mat3f::identity(), Vec3f{0.16f, 0.0f, 0.0f}};
+    lateEng.ingestLaserScan(renderSyntheticLaserScan(1.2, p2, T_bl));
+    feedRgbdOnly(1.2, p2);
+    VslamStats ls = lateEng.getStats();
+    CHECK(std::abs(ls.x - 0.16f) < 0.03f);
+  }
+
+  // 3. Live 360-degree LiDAR ring in RenderSnapshot (world frame) + cleared on reset & ignored while paused
   {
     VslamEngine ringEng;
     ringEng.configure(cfg);
@@ -1194,12 +1299,16 @@ void testFusionQualityOptimizations() {
     CHECK(rSnap.lidarRing.size() >= 300 * 3);
     // Z coordinate of ring points must match LiDAR mount height (~0.1644 m)
     CHECK(std::abs(rSnap.lidarRing[2] - cfg.lidarZ) < 1e-3f);
-    // Reset must clear lidarRing and bump snapshot version
+    // Reset + pause must clear lidarRing and ignore subsequent queued scans while paused
     uint64_t vBefore = rSnap.version;
+    ringEng.pause();
     ringEng.reset();
     RenderSnapshot rCleared;
     CHECK(ringEng.getIncrementalRenderSnapshotIfChanged(vBefore, rSnap.staticVersion, rCleared));
     CHECK(rCleared.lidarRing.empty());
+    ringEng.ingestLaserScan(renderSyntheticLaserScan(6.0, SE3::identity(), T_bl));
+    RenderSnapshot rStillPaused;
+    CHECK(!ringEng.getIncrementalRenderSnapshotIfChanged(rCleared.version, rCleared.staticVersion, rStillPaused));
   }
 
   std::printf("[PASS] testFusionQualityOptimizations\n");
