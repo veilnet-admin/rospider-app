@@ -117,7 +117,7 @@ class MapBackend {
   bool tryDetectLoopClosure(int curKfIdx);
   void syncSubmapPoses();
   void sealActiveSubmap();
-  void deduplicateAllSubmaps();
+  bool deduplicateAllSubmaps();
   size_t compactToMakeRoom();
 
   float initialVoxelSizeM_ = 0.025f;

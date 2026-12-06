@@ -74,6 +74,14 @@ bool aabbOverlaps(const Vec3f& minA, const Vec3f& maxA, const Vec3f& minB, const
          (minA.z - pad <= maxB.z && maxA.z + pad >= minB.z);
 }
 
+void shrinkVoxelMap(std::unordered_map<VoxelKey, Voxel, VoxelKeyHash>& m) {
+  if (m.empty()) {
+    std::unordered_map<VoxelKey, Voxel, VoxelKeyHash>().swap(m);
+  } else if (m.bucket_count() > 64 && m.size() * 4 < m.bucket_count()) {
+    m.rehash(m.size());
+  }
+}
+
 void mergeVoxelInto(Voxel& dst, const Vec3f& posInDst, const Vec3f& normInDst, float r, float g, float b, uint16_t srcW) {
   uint32_t wDst = dst.weight;
   uint32_t wSrc = std::max<uint32_t>(1, srcW);
@@ -416,6 +424,7 @@ void MapBackend::syncSubmapPoses() {
       sm.T_world_submap = keyframes_[sm.anchorKfIdx].T_world_base;
     }
   }
+  ++version_;
   ++staticVersion_;
 }
 
@@ -432,6 +441,7 @@ void MapBackend::sealActiveSubmap() {
       ++it;
     }
   }
+  shrinkVoxelMap(cur.voxels);
   recomputeSubmapBounds(cur);
   if (!cur.hasBounds || submaps_.size() < 2) return;
 
@@ -461,6 +471,7 @@ void MapBackend::sealActiveSubmap() {
       if (hit != prior.voxels.end()) {
         Vec3f nInPrior = T_prior_cur.R * Vec3f{v.nx, v.ny, v.nz};
         mergeVoxelInto(hit->second, pInPrior, nInPrior, v.r, v.g, v.b, v.weight);
+        extendBounds(prior, {hit->second.x, hit->second.y, hit->second.z});
         it = cur.voxels.erase(it);
         prunedAny = true;
       } else {
@@ -470,41 +481,68 @@ void MapBackend::sealActiveSubmap() {
   }
 
   if (prunedAny) {
+    shrinkVoxelMap(cur.voxels);
     recomputeSubmapBounds(cur);
   }
 }
 
-void MapBackend::deduplicateAllSubmaps() {
-  if (submaps_.size() < 2) return;
+bool MapBackend::deduplicateAllSubmaps() {
+  if (submaps_.size() < 2) return false;
   std::unordered_set<VoxelKey, VoxelKeyHash> occupied;
-  occupied.reserve(std::min<size_t>(totalVoxels(), maxVoxels_));
+  size_t sealedEst = 0;
+  for (size_t i = 0; i + 1 < submaps_.size(); ++i) sealedEst += submaps_[i].voxels.size();
+  occupied.reserve(std::min<size_t>(sealedEst, maxVoxels_));
 
-  for (auto& sm : submaps_) {
+  bool sealedModified = false;
+  for (size_t i = 0; i < submaps_.size(); ++i) {
+    auto& sm = submaps_[i];
     const SE3& T = sm.T_world_submap;
+    const bool isSealed = (i + 1 < submaps_.size());
     bool removed = false;
-    for (auto it = sm.voxels.begin(); it != sm.voxels.end();) {
-      const Voxel& v = it->second;
-      Vec3f pw = T.transform({v.x, v.y, v.z});
-      VoxelKey wk{
-          quantize(pw.x, invVoxelSize_),
-          quantize(pw.y, invVoxelSize_),
-          quantize(pw.z, invVoxelSize_),
-      };
-      if (!occupied.emplace(wk).second) {
-        it = sm.voxels.erase(it);
-        removed = true;
-      } else {
-        ++it;
+
+    // Only erase against strictly earlier submaps so a rotated submap never self-evicts
+    // and active weight==1 speckles never evict adjacent solid voxels.
+    if (i > 0) {
+      for (auto it = sm.voxels.begin(); it != sm.voxels.end();) {
+        const Voxel& v = it->second;
+        Vec3f pw = T.transform({v.x, v.y, v.z});
+        VoxelKey wk{
+            quantize(pw.x, invVoxelSize_),
+            quantize(pw.y, invVoxelSize_),
+            quantize(pw.z, invVoxelSize_),
+        };
+        if (occupied.find(wk) != occupied.end()) {
+          it = sm.voxels.erase(it);
+          removed = true;
+        } else {
+          ++it;
+        }
+      }
+      if (removed) {
+        if (isSealed) sealedModified = true;
+        shrinkVoxelMap(sm.voxels);
+        recomputeSubmapBounds(sm);
       }
     }
-    if (removed) {
-      recomputeSubmapBounds(sm);
+
+    if (isSealed) {
+      for (const auto& kv : sm.voxels) {
+        const Voxel& v = kv.second;
+        Vec3f pw = T.transform({v.x, v.y, v.z});
+        occupied.emplace(VoxelKey{
+            quantize(pw.x, invVoxelSize_),
+            quantize(pw.y, invVoxelSize_),
+            quantize(pw.z, invVoxelSize_),
+        });
+      }
     }
   }
+  return sealedModified;
 }
 
 size_t MapBackend::compactToMakeRoom() {
-  const size_t target = (maxVoxels_ * 4) / 5;
+  const size_t target = (maxVoxels_ / 5) * 4;
+  bool sealedModified = false;
 
   // Stage 1: Prune single-hit noise speckles from sealed submaps, then cross-submap deduplicate
   if (submaps_.size() >= 2) {
@@ -519,17 +557,24 @@ size_t MapBackend::compactToMakeRoom() {
           ++it;
         }
       }
-      if (removed) recomputeSubmapBounds(sm);
+      if (removed) {
+        sealedModified = true;
+        shrinkVoxelMap(sm.voxels);
+        recomputeSubmapBounds(sm);
+      }
     }
-    deduplicateAllSubmaps();
+    if (deduplicateAllSubmaps()) sealedModified = true;
   }
 
   size_t curTotal = totalVoxels();
-  if (curTotal <= target) return curTotal;
+  if (curTotal <= target) {
+    if (sealedModified) ++staticVersion_;
+    return curTotal;
+  }
 
   // Stage 2: Adaptive voxel coarsening so recording continues across the whole explored area
   int steps = 0;
-  while (curTotal > target && voxelSizeM_ < kMaxCompactedVoxelSizeM - 1e-5f && steps < 6) {
+  while (curTotal > target && voxelSizeM_ < kMaxCompactedVoxelSizeM - 1e-5f && steps < 16) {
     voxelSizeM_ = std::min(kMaxCompactedVoxelSizeM, voxelSizeM_ * kCompactStepScale);
     invVoxelSize_ = 1.0f / voxelSizeM_;
     for (auto& sm : submaps_) {
@@ -552,12 +597,13 @@ size_t MapBackend::compactToMakeRoom() {
       sm.voxels.swap(merged);
       recomputeSubmapBounds(sm);
     }
+    if (submaps_.size() >= 2) sealedModified = true;
     deduplicateAllSubmaps();
     curTotal = totalVoxels();
     ++steps;
   }
 
-  // Stage 3: Extreme safety fallback if still above budget at max voxel size
+  // Stage 3: Extreme safety fallback if still above target at max voxel size
   if (curTotal > target && !submaps_.empty()) {
     auto& active = submaps_.back();
     bool removed = false;
@@ -569,12 +615,15 @@ size_t MapBackend::compactToMakeRoom() {
         ++it;
       }
     }
-    if (removed) recomputeSubmapBounds(active);
+    if (removed) {
+      shrinkVoxelMap(active.voxels);
+      recomputeSubmapBounds(active);
+    }
     curTotal = totalVoxels();
   }
-  if (curTotal >= maxVoxels_) {
-    for (auto& sm : submaps_) {
-      if (curTotal <= target) break;
+  if (curTotal > target) {
+    for (size_t i = 0; i < submaps_.size() && curTotal > target; ++i) {
+      auto& sm = submaps_[i];
       bool keep = true;
       bool removed = false;
       for (auto it = sm.voxels.begin(); it != sm.voxels.end() && curTotal > target;) {
@@ -587,12 +636,16 @@ size_t MapBackend::compactToMakeRoom() {
         }
         keep = !keep;
       }
-      if (removed) recomputeSubmapBounds(sm);
+      if (removed) {
+        if (i + 1 < submaps_.size()) sealedModified = true;
+        shrinkVoxelMap(sm.voxels);
+        recomputeSubmapBounds(sm);
+      }
     }
     curTotal = totalVoxels();
   }
 
-  ++staticVersion_;
+  if (sealedModified || steps > 0) ++staticVersion_;
   return curTotal;
 }
 
@@ -778,7 +831,7 @@ void MapBackend::extractIncrementalRenderSnapshot(
     out.staticColors.reserve(estStatic * 4);
     int staticCount = 0;
     for (size_t i = 0; i + 1 < submaps_.size(); ++i) {
-      staticCount += appendSubmapPoints(submaps_[i], effectiveMinWeight, out.staticPositions, out.staticColors);
+      staticCount += appendSubmapPoints(submaps_[i], minWeight, out.staticPositions, out.staticColors);
     }
     out.numStaticVoxels = staticCount;
   }

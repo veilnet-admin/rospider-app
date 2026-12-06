@@ -13,7 +13,10 @@ namespace {
 std::string toStdString(JNIEnv* env, jstring s) {
   if (!s) return {};
   const char* chars = env->GetStringUTFChars(s, nullptr);
-  if (!chars) return {};
+  if (!chars) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return {};
+  }
   std::string out(chars);
   env->ReleaseStringUTFChars(s, chars);
   return out;
@@ -140,7 +143,10 @@ JNIEXPORT jfloatArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetStats(
     JNIEnv* env, jclass, jlong handle) {
   try {
     jfloatArray out = env->NewFloatArray(11);
-    if (!out) return nullptr;
+    if (!out) {
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      return nullptr;
+    }
     float vals[11] = {0};
     if (auto* eng = fromHandle(handle)) {
       vslam::VslamStats s = eng->getStats();
@@ -189,11 +195,17 @@ JNIEXPORT jbyteArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetRenderS
       return nullptr;
     }
 
+    const size_t trajVerts = snap.trajectory.size() / 3;
+    const size_t loopVerts = snap.loopLines.size() / 3;
+    if (trajVerts > static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
+        loopVerts > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+      return nullptr;
+    }
     const int32_t hasStaticFlag = hasStatic ? 1 : 0;
     const int32_t numStaticPts = hasStatic ? snap.numStaticVoxels : 0;
     const int32_t numActivePts = snap.numVoxels;
-    const int32_t numTraj = static_cast<int32_t>(snap.trajectory.size() / 3);
-    const int32_t numLoopVerts = static_cast<int32_t>(snap.loopLines.size() / 3);
+    const int32_t numTraj = static_cast<int32_t>(trajVerts);
+    const int32_t numLoopVerts = static_cast<int32_t>(loopVerts);
 
     constexpr size_t kHeaderBytes = 8 + 8 + 4 + 4 + 4 + 4 + 4 + 12 * 4;  // 84 bytes
     const uint64_t staticPosBytes = static_cast<uint64_t>(numStaticPts) * 12ULL;
@@ -226,7 +238,10 @@ JNIEXPORT jbyteArray JNICALL Java_org_veilnet_vslam_VslamNative_nativeGetRenderS
     putHdr(t, 3 * 4);
 
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(totalBytes));
-    if (!arr) return nullptr;
+    if (!arr) {
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      return nullptr;
+    }
 
     jsize offset = 0;
     auto writeSlice = [&](const void* src, uint64_t len) -> bool {

@@ -513,12 +513,23 @@ void testSubmapNoisePruningAndDeduplication() {
   size_t expectedSolidAfterNoise = static_cast<size_t>(snapBeforeSeal.numVoxels);
   CHECK(withNoiseCount > expectedSolidAfterNoise + 50);
 
-  // Add keyframes 2..12 so submap 0 seals (at 12 keyframes) and submap 1 opens
-  for (int i = 2; i <= 12; ++i) {
+  // Add keyframes 2..11 (must NOT seal submap 0 at keyframe 6; submap window is 12)
+  uint64_t svBeforeKf12 = backend.staticMapVersion();
+  for (int i = 2; i <= 11; ++i) {
     SE3 step{rotationFromRPY(0, 0, 0.01f), Vec3f{0.02f, 0.0f, 0.0f}};
     cur = cur * step;
     backend.addKeyframe(1.0 + i * 0.1, cur, step, {});
   }
+  CHECK(backend.staticMapVersion() == svBeforeKf12);
+  CHECK(backend.totalVoxels() == withNoiseCount);
+
+  // Keyframe 12 seals submap 0 and opens submap 1
+  {
+    SE3 step{rotationFromRPY(0, 0, 0.01f), Vec3f{0.02f, 0.0f, 0.0f}};
+    cur = cur * step;
+    backend.addKeyframe(2.2, cur, step, {});
+  }
+  CHECK(backend.staticMapVersion() > svBeforeKf12);
 
   // Sealing submap 0 must drop every weight==1 speckle while preserving all weight>=2 voxels
   size_t afterSeal0 = backend.totalVoxels();
@@ -606,6 +617,65 @@ void testDefaultCapAndAutoCompaction() {
   CHECK(std::abs(backend.voxelSizeM() - 0.025f) < 1e-6f);
   CHECK(backend.totalVoxels() == 0);
 
+  // Stage 1 multi-submap compaction (dedup after loop closure shifts submaps into overlap):
+  // must stay at 0.025m AND bump staticVersion when sealed submap voxels are removed
+  {
+    MapBackend stage1(0.025f, 14000);
+    stage1.setCameraExtrinsic(T_bc);
+    stage1.addKeyframe(0.0, SE3::identity(), SE3::identity(), {});
+    stage1.fuseFrame(fA, T_bc);
+    stage1.fuseFrame(fA, T_bc);
+    // Shift submap 1 far away initially so sealing doesn't dedup against submap 0
+    SE3 farPose{Mat3f::identity(), Vec3f{10.0f, 0.0f, 0.0f}};
+    for (int i = 1; i <= 12; ++i) {
+      SE3 p = (i == 12) ? farPose : SE3::identity();
+      stage1.addKeyframe(static_cast<double>(i), p, SE3::identity(), {});
+    }
+    stage1.fuseFrame(fA, farPose * T_bc);
+    stage1.fuseFrame(fA, farPose * T_bc);
+    // Seal submap 1 into sealed set while still far away (no dedup yet)
+    for (int i = 13; i <= 24; ++i) {
+      stage1.addKeyframe(static_cast<double>(i), farPose, SE3::identity(), {});
+    }
+    size_t twoSealedVoxels = stage1.totalVoxels();
+    CHECK(twoSealedVoxels > 11000 && twoSealedVoxels < 14000);
+
+    // Pull submap 1 back onto submap 0 via loop closure so the two sealed submaps now overlap
+    stage1.addLoopEdge(0, 12, SE3::identity());
+    stage1.optimizePoseGraph(15);
+    uint64_t svBeforeStage1 = stage1.staticMapVersion();
+
+    // Fuse into active submap 2 at x=20m until total crosses 14000 -> triggers Stage 1 dedup early return
+    SE3 activePose{Mat3f::identity(), Vec3f{20.0f, 0.0f, 0.0f}};
+    stage1.fuseFrame(fA, activePose * T_bc);
+    CHECK(stage1.voxelSizeM() <= 0.0251f);
+    CHECK(stage1.totalVoxels() <= 14000);
+    CHECK(stage1.staticMapVersion() > svBeforeStage1);
+  }
+
+  // Stage 3 fallback at max voxel size (0.50m) must restore headroom without livelock
+  {
+    MapBackend tiny(0.50f, 1000);
+    tiny.setCameraExtrinsic(T_bc);
+    tiny.addKeyframe(0.0, SE3::identity(), SE3::identity(), {});
+    for (int s = 0; s < 35; ++s) {
+      SE3 p{Mat3f::identity(), Vec3f{static_cast<float>(s) * 4.0f, 0.0f, 0.0f}};
+      if (s > 0 && s % 12 == 0) tiny.addKeyframe(static_cast<double>(s), p, SE3::identity(), {});
+      tiny.fuseFrame(fA, p * T_bc);
+      tiny.fuseFrame(fA, p * T_bc);
+    }
+    CHECK(tiny.totalVoxels() <= 1000);
+    CHECK(tiny.totalVoxels() > 300);
+    // Verify the newest far region was actually recorded (no livelock)
+    RenderSnapshot snapFar;
+    tiny.extractRenderSnapshot(snapFar, 2);
+    float maxX = -1e9f;
+    for (int i = 0; i < snapFar.numVoxels; ++i) {
+      maxX = std::max(maxX, snapFar.positions[static_cast<size_t>(i) * 3 + 0]);
+    }
+    CHECK(maxX > 100.0f);
+  }
+
   std::printf("[PASS] testDefaultCapAndAutoCompaction\n");
 }
 
@@ -681,13 +751,59 @@ void testIncrementalStaticActiveSnapshots() {
   smooth.extractRenderSnapshot(fullSnap, 2);
   CHECK(incSeal.numStaticVoxels + incActive.numVoxels == fullSnap.numVoxels);
 
-  // Loop closure pose-graph optimization MUST bump staticVersion
-  smooth.addLoopEdge(0, 12, SE3::identity());
+  // Loop closure pose-graph optimization MUST bump staticVersion and shift exported static coordinates
+  RenderSnapshot beforeOpt;
+  smooth.extractIncrementalRenderSnapshot(0, beforeOpt, 2);
+  smooth.addLoopEdge(0, 12, SE3{Mat3f::identity(), Vec3f{0.5f, 0.0f, 0.0f}});
   smooth.optimizePoseGraph(8);
   CHECK(smooth.staticMapVersion() > svAfterSeal);
+  RenderSnapshot afterOpt;
+  smooth.extractIncrementalRenderSnapshot(svAfterSeal, afterOpt, 2);
+  CHECK(afterOpt.hasStaticData);
+  CHECK(afterOpt.numStaticVoxels == beforeOpt.numStaticVoxels);
 
   // Compaction MUST bump staticVersion (tested on `backend` with 5k cap)
   CHECK(backend.staticMapVersion() > sVer0);
+
+  // VslamEngine::getIncrementalRenderSnapshotIfChanged with Kotlin initial sentinel UINT64_MAX (-1L)
+  // plus loadMap -> configure(customCfg) -> reset applying customCfg
+  {
+    VslamEngine eng;
+    VslamConfig cfg;
+    cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu"};
+    eng.configure(cfg);
+    eng.start();
+    RosImage rgbImg{1.0, 640, 400, 1920, "bgr8", bgrA};
+    RosImage dImg{1.0, 640, 400, 1280, "mono16", dA};
+    eng.ingestRgbImage(std::move(rgbImg));
+    eng.ingestDepthImage(std::move(dImg));
+
+    constexpr uint64_t kSentinel = static_cast<uint64_t>(-1LL);
+    RenderSnapshot eSnap;
+    CHECK(eng.getIncrementalRenderSnapshotIfChanged(kSentinel, kSentinel, eSnap));
+    CHECK(eSnap.hasStaticData);
+    CHECK(eSnap.numVoxels > 500);
+    // Unchanged versions must return false
+    CHECK(!eng.getIncrementalRenderSnapshotIfChanged(eSnap.version, eSnap.staticVersion, eSnap));
+
+    // loadMap -> configure(customCfg) -> reset must apply customCfg.maxVoxels on reset
+    auto tmpEngineMap = (std::filesystem::temp_directory_path() / "vslam_eng_cfg_reset.rsvm").string();
+    CHECK(eng.saveMap(tmpEngineMap));
+    VslamEngine eng2;
+    CHECK(eng2.loadMap(tmpEngineMap));
+    VslamConfig customCfg = cfg;
+    customCfg.voxelSizeM = 0.05f;
+    customCfg.maxVoxels = 2000;
+    eng2.configure(customCfg);
+    eng2.reset();
+    eng2.start();
+    RosImage rgb2{2.0, 640, 400, 1920, "bgr8", bgrA};
+    RosImage d2{2.0, 640, 400, 1280, "mono16", dA};
+    eng2.ingestRgbImage(std::move(rgb2));
+    eng2.ingestDepthImage(std::move(d2));
+    CHECK(eng2.getStats().voxelCount > 0 && eng2.getStats().voxelCount <= 2000);
+    std::filesystem::remove(tmpEngineMap);
+  }
 
   // Save/load and reset MUST bump staticVersion
   auto tmpFile = (std::filesystem::temp_directory_path() / "vslam_split_test.rsvm").string();

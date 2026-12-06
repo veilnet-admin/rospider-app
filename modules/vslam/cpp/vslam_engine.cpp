@@ -106,6 +106,7 @@ void VslamEngine::pause() {
 void VslamEngine::reset() {
   std::lock_guard<std::mutex> lock(mutex_);
   backend_.reset();
+  backend_.setVoxelConfig(cfg_.voxelSizeM, static_cast<size_t>(std::max(1000, cfg_.maxVoxels)));
   rgbQueue_.clear();
   depthQueue_.clear();
   odomBuffer_.clear();
