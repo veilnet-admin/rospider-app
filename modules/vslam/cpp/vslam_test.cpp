@@ -1104,6 +1104,87 @@ void testLidarTrackingBlankWallAnd180LoopClosure() {
   std::printf("[PASS] testLidarTrackingBlankWallAnd180LoopClosure\n");
 }
 
+void testFusionQualityOptimizations() {
+  // 1. Grazing-angle pixel rejection & depth-confidence weighting in MapBackend::fuseFrame
+  MapBackend backend(0.05f, 50000);
+  backend.addKeyframe(0.0, SE3::identity(), SE3::identity(), {});
+
+  // Build synthetic 12x12 RgbdFrame with one grazing pixel (normal perpendicular to view ray)
+  // and one frontal pixel observed first far (3.5 m, red) then close (0.75 m, blue).
+  auto makeTinyFrame = [](float z, Vec3f normal, uint8_t r, uint8_t g, uint8_t b) {
+    RgbdFrame f;
+    f.width = 12;
+    f.height = 12;
+    size_t n = 144;
+    f.depth.assign(n, 0.0f);
+    f.vertices.assign(n, Vec3f{0, 0, 0});
+    f.normals.assign(n, Vec3f{0, 0, 0});
+    f.rgb.assign(n * 3, 0);
+    size_t idx = 4 * 12 + 4;  // (x=4, y=4) hit by kFuseStep=2
+    f.depth[idx] = z;
+    f.vertices[idx] = {0.0f, 0.0f, z};
+    f.normals[idx] = normal;
+    f.rgb[idx * 3 + 0] = r;
+    f.rgb[idx * 3 + 1] = g;
+    f.rgb[idx * 3 + 2] = b;
+    return f;
+  };
+
+  // Grazing surface (normal = (1,0,0), ray = (0,0,1) -> |ray.n| = 0 < 0.2) must be rejected
+  RgbdFrame grazing = makeTinyFrame(1.5f, Vec3f{1.0f, 0.0f, 0.0f}, 255, 0, 0);
+  backend.fuseFrame(grazing, SE3::identity());
+  CHECK(backend.totalVoxels() == 0);
+
+  // Depth-confidence weighting: observe same world point (0,0,3.5) first from origin (z=3.5m, R=200,B=0)
+  // then from cam at z=2.75m (z_local=0.75m, R=0,B=200). Close observation must dominate (> 65% blue).
+  RgbdFrame farObs = makeTinyFrame(3.5f, Vec3f{0.0f, 0.0f, -1.0f}, 200, 0, 0);
+  RgbdFrame closeObs = makeTinyFrame(0.75f, Vec3f{0.0f, 0.0f, -1.0f}, 0, 0, 200);
+  backend.fuseFrame(farObs, SE3::identity());
+  backend.fuseFrame(closeObs, SE3{Mat3f::identity(), Vec3f{0.0f, 0.0f, 2.75f}});
+  CHECK(backend.totalVoxels() == 1);
+  RenderSnapshot snap;
+  backend.extractRenderSnapshot(snap, 1);
+  CHECK(snap.numVoxels == 1);
+  // With equal 1/2 weighting blue would be 100; with depth-confidence weighting blue must be >= 140
+  CHECK(snap.colors[2] >= 140);
+  CHECK(snap.colors[0] <= 60);
+
+  // 2. Fast-spin guard in VslamEngine: rapid > 0.25 rad/frame turn skips RGB-D fusion (no ghost smear)
+  VslamEngine eng;
+  VslamConfig cfg;
+  cfg.topics = {"/rgb", "/depth", "/rgb_info", "/depth_info", "/odom", "/imu", "/scan_raw"};
+  eng.configure(cfg);
+  eng.start();
+
+  Intrinsics fullK{640, 400, 422.6f, 423.5f, 317.8f, 202.1f};
+  SE3 T_bc = SE3::opticalToBaseLink(cfg.camX, cfg.camY, cfg.camZ, 0, 0, 0);
+  SE3 T_bl{Mat3f::identity(), Vec3f{cfg.lidarX, cfg.lidarY, cfg.lidarZ}};
+
+  auto feedFrame = [&](double t, const SE3& pose) {
+    eng.ingestOdom({t, pose});
+    RosImu imu;
+    imu.stampSec = t;
+    imu.orientation = Quatf::fromMat3(pose.R);
+    eng.ingestImu(imu);
+    eng.ingestLaserScan(renderSyntheticLaserScan(t, pose, T_bl));
+    std::vector<uint8_t> bgr, dep;
+    renderSyntheticRgbd(pose * T_bc, fullK, bgr, dep);
+    eng.ingestRgbImage({t, 640, 400, 1920, "bgr8", std::move(bgr)});
+    eng.ingestDepthImage({t, 640, 400, 1280, "mono16", std::move(dep)});
+  };
+
+  feedFrame(1.0, SE3::identity());
+  int voxelsAfterInit = eng.getStats().voxelCount;
+  CHECK(voxelsAfterInit > 500);
+
+  // Sudden 0.35 rad (~20 deg) single-frame spin -> tracked cleanly by LiDAR, but RGB-D fusion skipped!
+  feedFrame(1.1, {rotationFromRPY(0, 0, 0.35f), Vec3f{0, 0, 0}});
+  CHECK(eng.getStats().status == TrackingStatus::Tracking);
+  CHECK(eng.getStats().voxelCount == voxelsAfterInit);
+
+  std::printf("[PASS] testFusionQualityOptimizations\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1117,6 +1198,7 @@ int main() {
   testIncrementalStaticActiveSnapshots();
   testLaserScanAndImuGyroParsingAnd2dIcp();
   testLidarTrackingBlankWallAnd180LoopClosure();
+  testFusionQualityOptimizations();
   std::printf("ALL VSLAM C++ UNIT TESTS PASSED!\n");
   return 0;
 }

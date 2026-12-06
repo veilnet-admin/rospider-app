@@ -750,9 +750,16 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
       const float z = frame.depth[idx];
       if (z <= 0.0f) continue;
 
-      Vec3f pSm = T_sm_cam.transform(frame.vertices[idx]);
+      const Vec3f& vCam = frame.vertices[idx];
+      const Vec3f& nCam = frame.normals[idx];
+      if (nCam.normSq() > 0.5f) {
+        float rayLen = vCam.norm();
+        if (rayLen > 1e-4f && std::abs(vCam.dot(nCam)) < 0.20f * rayLen) continue;
+      }
+
+      Vec3f pSm = T_sm_cam.transform(vCam);
       if (!pSm.isFinite()) continue;
-      Vec3f nSm = T_sm_cam.R * frame.normals[idx];
+      Vec3f nSm = T_sm_cam.R * nCam;
 
       VoxelKey key{
           quantize(pSm.x, invVoxelSize_),
@@ -789,8 +796,11 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
         ++currentTotal;
       } else {
         Voxel& v = it->second;
+        // Depth-confidence weighting: crisp close pixels dominate noisy far pixels while
+        // v.weight stays a true hit count so minWeight=2 speckle filtering remains exact.
+        float obsConf = std::clamp(2.25f / (z * z), 0.35f, 3.0f);
         uint16_t nw = static_cast<uint16_t>(std::min<int>(kMaxVoxelWeight, v.weight + 1));
-        float alpha = 1.0f / static_cast<float>(nw);
+        float alpha = obsConf / (static_cast<float>(v.weight) + obsConf);
         v.x += (pSm.x - v.x) * alpha;
         v.y += (pSm.y - v.y) * alpha;
         v.z += (pSm.z - v.z) * alpha;

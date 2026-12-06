@@ -120,6 +120,7 @@ class VslamEngine {
   float smoothedFps_ = 0.0f;
   int lastVisualInliers_ = 0;
   int lastIcpInliers_ = 0;
+  int stationaryFrames_ = 0;
   VslamStats cachedStats_{};
 };
 

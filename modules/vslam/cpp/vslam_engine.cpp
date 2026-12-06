@@ -99,6 +99,7 @@ void VslamEngine::configure(const VslamConfig& cfg) {
   smoothedFps_ = 0.0f;
   lastVisualInliers_ = 0;
   lastIcpInliers_ = 0;
+  stationaryFrames_ = 0;
   status_ = running_ ? TrackingStatus::Idle : TrackingStatus::Paused;
   publishStatsLocked();
 }
@@ -142,6 +143,7 @@ void VslamEngine::reset() {
   smoothedFps_ = 0.0f;
   lastVisualInliers_ = 0;
   lastIcpInliers_ = 0;
+  stationaryFrames_ = 0;
   status_ = running_ ? TrackingStatus::Idle : TrackingStatus::Paused;
   publishStatsLocked();
 }
@@ -497,6 +499,17 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
   const bool trackedWell = (rgbdOk || lidarOk);
   status_ = trackedWell ? TrackingStatus::Tracking : TrackingStatus::OdomFallback;
 
+  const float stepDist = lastFrameDeltaBase_.t.norm();
+  const float stepRot = logSO3(lastFrameDeltaBase_.R).norm();
+  const bool poorAlign = (rgbdOk && tr.rmseM > 0.045f && !lidarOk);
+  bool shouldFuse = trackedWell && !(stepRot > 0.18f || stepDist > 0.35f) && !poorAlign;
+  if (stepDist < 0.015f && stepRot < 0.018f) {
+    ++stationaryFrames_;
+    if (stationaryFrames_ > 3 && (stationaryFrames_ % 4) != 0) shouldFuse = false;
+  } else {
+    stationaryFrames_ = 0;
+  }
+
   if (backend_.shouldInsertKeyframe(T_world_base_)) {
     SE3 T_prevKf_cur = lastKfPoseBase_.inverse() * T_world_base_;
     std::vector<LidarPoint2D> kfLidar;
@@ -510,13 +523,14 @@ void VslamEngine::processPairLocked(const RosImage& rgb, const RosImage& depth) 
     if (hasLidar || !refLidarMap_.empty()) {
       backend_.buildLocalLidarMap(refLidarMap_, lastKfPoseBase_, 6);
     }
-    if (trackedWell) {
+    const bool shouldFuseKf = trackedWell && !(stepRot > 0.25f || stepDist > 0.45f) && !poorAlign;
+    if (shouldFuseKf) {
       backend_.fuseFrame(curFrameScratch_, T_world_base_ * T_base_cam_);
     }
     std::swap(refFrame_, curFrameScratch_);
   } else {
     backend_.setCurrentPose(T_world_base_);
-    if (trackedWell) {
+    if (shouldFuse) {
       backend_.fuseFrame(curFrameScratch_, T_world_base_ * T_base_cam_);
     }
   }
@@ -576,6 +590,7 @@ bool VslamEngine::loadMap(const std::string& path) {
   smoothedFps_ = 0.0f;
   lastVisualInliers_ = 0;
   lastIcpInliers_ = 0;
+  stationaryFrames_ = 0;
   running_ = false;
   status_ = TrackingStatus::Paused;
   publishStatsLocked();
