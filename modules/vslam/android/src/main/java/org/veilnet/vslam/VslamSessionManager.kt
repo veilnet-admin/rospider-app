@@ -38,6 +38,7 @@ data class VslamStartConfig(
   val depthInfoTopic: String,
   val odomTopic: String,
   val imuTopic: String,
+  val scanTopic: String,
   val minDepthM: Float,
   val maxDepthM: Float,
   val camX: Float,
@@ -46,6 +47,14 @@ data class VslamStartConfig(
   val camRoll: Float,
   val camPitch: Float,
   val camYaw: Float,
+  val minLidarM: Float,
+  val maxLidarM: Float,
+  val lidarX: Float,
+  val lidarY: Float,
+  val lidarZ: Float,
+  val lidarRoll: Float,
+  val lidarPitch: Float,
+  val lidarYaw: Float,
 )
 
 data class SavedMapMeta(
@@ -79,6 +88,7 @@ class VslamRobotSession(val robotId: String) {
     Thread(r, "vslam-reconn-$robotId").apply { isDaemon = true }
   }
   private val pendingCbor = AtomicInteger(0)
+  private val pendingSmallCbor = AtomicInteger(0)
   private val pendingJson = AtomicInteger(0)
   private val active = AtomicBoolean(false)
   private val destroyed = AtomicBoolean(false)
@@ -104,7 +114,8 @@ class VslamRobotSession(val robotId: String) {
       val socketChanged = prev == null || prev.wsUrl != cfg.wsUrl ||
         prev.rgbTopic != cfg.rgbTopic || prev.depthTopic != cfg.depthTopic ||
         prev.rgbInfoTopic != cfg.rgbInfoTopic || prev.depthInfoTopic != cfg.depthInfoTopic ||
-        prev.odomTopic != cfg.odomTopic || prev.imuTopic != cfg.imuTopic
+        prev.odomTopic != cfg.odomTopic || prev.imuTopic != cfg.imuTopic ||
+        prev.scanTopic != cfg.scanTopic
 
       config = cfg
       if (configChanged) {
@@ -113,10 +124,13 @@ class VslamRobotSession(val robotId: String) {
             h,
             cfg.rgbTopic, cfg.depthTopic,
             cfg.rgbInfoTopic, cfg.depthInfoTopic,
-            cfg.odomTopic, cfg.imuTopic,
+            cfg.odomTopic, cfg.imuTopic, cfg.scanTopic,
             cfg.minDepthM, cfg.maxDepthM,
             cfg.camX, cfg.camY, cfg.camZ,
             cfg.camRoll, cfg.camPitch, cfg.camYaw,
+            cfg.minLidarM, cfg.maxLidarM,
+            cfg.lidarX, cfg.lidarY, cfg.lidarZ,
+            cfg.lidarRoll, cfg.lidarPitch, cfg.lidarYaw,
           )
         }
       }
@@ -222,26 +236,32 @@ class VslamRobotSession(val robotId: String) {
         sub("vslam_rinfo", cfg.rgbInfoTopic, "sensor_msgs/msg/CameraInfo", 2000, false)
         sub("vslam_odom", cfg.odomTopic, "nav_msgs/msg/Odometry", 50, false)
         sub("vslam_imu", cfg.imuTopic, "sensor_msgs/msg/Imu", 50, false)
+        sub("vslam_scan", cfg.scanTopic, "sensor_msgs/msg/LaserScan", 100, true)
       }
 
       override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
         if (!active.get() || destroyed.get()) return
         synchronized(stateLock) { if (ws !== webSocket) return }
-        if (pendingCbor.incrementAndGet() > 3) {
-          pendingCbor.decrementAndGet()
+        // Give small CBOR packets (e.g. 2-4 KB LaserScan) their own budget so RGB/Depth bursts never starve LiDAR
+        val isSmall = bytes.size <= 16_384
+        val counter = if (isSmall) pendingSmallCbor else pendingCbor
+        val limit = if (isSmall) 16 else 4
+        if (counter.incrementAndGet() > limit) {
+          counter.decrementAndGet()
           return
         }
         val raw = bytes.toByteArray()
         try {
           worker.execute {
             try {
+              if (!active.get() || destroyed.get()) return@execute
               withNativeHandle(Unit) { h -> VslamNative.nativeIngestCbor(h, raw, raw.size) }
             } finally {
-              pendingCbor.decrementAndGet()
+              counter.decrementAndGet()
             }
           }
         } catch (_: RejectedExecutionException) {
-          pendingCbor.decrementAndGet()
+          counter.decrementAndGet()
         }
       }
 
@@ -255,6 +275,7 @@ class VslamRobotSession(val robotId: String) {
         try {
           worker.execute {
             try {
+              if (!active.get() || destroyed.get()) return@execute
               withNativeHandle(Unit) { h -> VslamNative.nativeIngestJson(h, text) }
             } finally {
               pendingJson.decrementAndGet()

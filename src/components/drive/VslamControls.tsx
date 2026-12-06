@@ -15,6 +15,11 @@ export function CameraSwitch({ on, onChange }: { on: boolean; onChange: (on: boo
   return <OverlaySwitch label="Camera" on={on} onChange={onChange} a11yLabel="Camera picture-in-picture" />
 }
 
+// Toggle switch matching DepthSwitch & CameraSwitch, for showing/hiding the live 360° LiDAR scan ring.
+export function LidarSwitch({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return <OverlaySwitch label="LiDAR" on={on} onChange={onChange} a11yLabel="Live LiDAR scan overlay" />
+}
+
 // Compact icon-only tracking controls (status indicator + play/pause icon + reset icon with two-tap confirm).
 export function VslamTrackingControls({
   vslam,

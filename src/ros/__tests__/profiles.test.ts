@@ -50,6 +50,9 @@ describe('robot profiles', () => {
       expect(vslam.depthRangeM.min).toBeGreaterThan(0)
       expect(vslam.depthRangeM.max).toBeGreaterThan(vslam.depthRangeM.min)
       expect(vslam.cameraMount.z).toBeGreaterThan(0)
+      expect(vslam.lidarRangeM.min).toBeGreaterThan(0)
+      expect(vslam.lidarRangeM.max).toBeGreaterThan(vslam.lidarRangeM.min)
+      expect(vslam.lidarMount.z).toBeGreaterThan(0)
     }
     expect(PROFILES['rosorin-mecanum'].vslam.rgbInfoTopic).toBe('/depth_cam/rgb0/camera_info')
     expect(PROFILES['rosorin-mecanum'].vslam.depthInfoTopic).toBe('/depth_cam/depth0/camera_info')

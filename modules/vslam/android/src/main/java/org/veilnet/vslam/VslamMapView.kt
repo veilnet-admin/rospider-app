@@ -71,6 +71,10 @@ class VslamMapView(context: Context, appContext: AppContext) : ExpoView(context,
     renderer.setFollow(on)
   }
 
+  fun setShowLidar(on: Boolean) {
+    renderer.setShowLidar(on)
+  }
+
   override fun onTouchEvent(event: MotionEvent): Boolean {
     scaleDetector.onTouchEvent(event)
     when (event.actionMasked) {

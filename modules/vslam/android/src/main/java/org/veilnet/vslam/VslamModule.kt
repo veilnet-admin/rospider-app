@@ -22,6 +22,7 @@ class VslamModule : Module() {
         depthInfoTopic = cfg["depthInfoTopic"] as? String ?: "",
         odomTopic = cfg["odomTopic"] as? String ?: "/odom",
         imuTopic = cfg["imuTopic"] as? String ?: "/imu",
+        scanTopic = cfg["scanTopic"] as? String ?: "/scan_raw",
         minDepthM = (cfg["minDepthM"] as? Number)?.toFloat() ?: 0.15f,
         maxDepthM = (cfg["maxDepthM"] as? Number)?.toFloat() ?: 4.0f,
         camX = (cfg["camX"] as? Number)?.toFloat() ?: 0.0574f,
@@ -30,6 +31,14 @@ class VslamModule : Module() {
         camRoll = (cfg["camRoll"] as? Number)?.toFloat() ?: 0f,
         camPitch = (cfg["camPitch"] as? Number)?.toFloat() ?: 0f,
         camYaw = (cfg["camYaw"] as? Number)?.toFloat() ?: 0f,
+        minLidarM = (cfg["minLidarM"] as? Number)?.toFloat() ?: 0.15f,
+        maxLidarM = (cfg["maxLidarM"] as? Number)?.toFloat() ?: 10.0f,
+        lidarX = (cfg["lidarX"] as? Number)?.toFloat() ?: 0.0115f,
+        lidarY = (cfg["lidarY"] as? Number)?.toFloat() ?: 0.0001f,
+        lidarZ = (cfg["lidarZ"] as? Number)?.toFloat() ?: 0.1644f,
+        lidarRoll = (cfg["lidarRoll"] as? Number)?.toFloat() ?: 0f,
+        lidarPitch = (cfg["lidarPitch"] as? Number)?.toFloat() ?: 0f,
+        lidarYaw = (cfg["lidarYaw"] as? Number)?.toFloat() ?: 0f,
       )
       if (parsed.robotId.isNotEmpty() && parsed.wsUrl.isNotEmpty()) {
         VslamSessionManager.start(parsed)
@@ -106,6 +115,10 @@ class VslamModule : Module() {
 
       Prop("follow") { view: VslamMapView, follow: Boolean ->
         view.setFollow(follow)
+      }
+
+      Prop("showLidar") { view: VslamMapView, show: Boolean? ->
+        view.setShowLidar(show ?: true)
       }
     }
   }

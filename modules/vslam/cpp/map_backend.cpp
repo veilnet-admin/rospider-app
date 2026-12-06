@@ -11,14 +11,14 @@ namespace vslam {
 namespace {
 
 constexpr uint32_t kMapMagic = 0x4D565352u;  // "RSVM"
-constexpr uint32_t kMapVersion = 2;
+constexpr uint32_t kMapVersion = 3;
 constexpr int kKeyframesPerSubmap = 12;
 constexpr uint16_t kMaxVoxelWeight = 24;
 constexpr float kMaxCompactedVoxelSizeM = 0.50f;
 constexpr float kCompactStepScale = 1.4f;
 constexpr int kMinLoopGap = 10;
 constexpr int kLoopCooldownKf = 8;
-constexpr float kMaxLoopSearchDistM = 2.5f;
+constexpr float kMaxLoopSearchDistM = 3.5f;
 
 inline void extendBounds(Submap& sm, const Vec3f& p) {
   if (!sm.hasBounds) {
@@ -179,12 +179,14 @@ bool MapBackend::addKeyframe(
     double stampSec,
     const SE3& T_world_base,
     const SE3& T_prev_cur_base,
-    const std::vector<Keypoint3D>& keypoints) {
+    const std::vector<Keypoint3D>& keypoints,
+    const std::vector<LidarPoint2D>& lidarPts) {
   const int newIdx = static_cast<int>(keyframes_.size());
   Keyframe kf;
   kf.stampSec = stampSec;
   kf.T_world_base = T_world_base;
   kf.keypoints = keypoints;
+  kf.lidarPts = lidarPts;
 
   if (submaps_.empty() || (newIdx % kKeyframesPerSubmap) == 0) {
     if (!submaps_.empty()) {
@@ -238,49 +240,134 @@ void MapBackend::addLoopEdge(int fromKf, int toKf, const SE3& T_from_to_base) {
   ++version_;
 }
 
+void MapBackend::buildLocalLidarMap(
+    std::vector<LidarPoint2D>& out, const SE3& T_world_ref, int maxRecentKfs) const {
+  out.clear();
+  if (keyframes_.empty() || maxRecentKfs <= 0 || !T_world_ref.isFinite()) return;
+
+  SE3 T_ref_world = T_world_ref.inverse();
+  int addedKfs = 0;
+  for (int i = static_cast<int>(keyframes_.size()) - 1; i >= 0 && addedKfs < maxRecentKfs; --i) {
+    const auto& kf = keyframes_[i];
+    if (kf.lidarPts.empty()) continue;
+    SE3 T_ref_kf = T_ref_world * kf.T_world_base;
+    float r = 0, p = 0, yaw = 0;
+    rpyFromRotation(T_ref_kf.R, r, p, yaw);
+    float c = std::cos(yaw), s = std::sin(yaw);
+    float tx = T_ref_kf.t.x, ty = T_ref_kf.t.y;
+    for (const auto& pt : kf.lidarPts) {
+      LidarPoint2D q;
+      q.x = c * pt.x - s * pt.y + tx;
+      q.y = s * pt.x + c * pt.y + ty;
+      q.nx = c * pt.nx - s * pt.ny;
+      q.ny = s * pt.nx + c * pt.ny;
+      out.push_back(q);
+    }
+    ++addedKfs;
+  }
+}
+
 bool MapBackend::tryDetectLoopClosure(int curKfIdx) {
   if (curKfIdx < kMinLoopGap || (curKfIdx - lastLoopKfIdx_) < kLoopCooldownKf) return false;
   const Keyframe& cur = keyframes_[curKfIdx];
-  if (cur.keypoints.size() < 20) return false;
 
-  int bestCandidate = -1;
-  SE3 bestT_cand_cur_base = SE3::identity();
-  int bestInliers = 0;
+  // 1. Visual 3D keypoint loop closure (forward-facing, full 6-DOF)
+  if (cur.keypoints.size() >= 20) {
+    int bestCandidate = -1;
+    SE3 bestT_cand_cur_base = SE3::identity();
+    int bestInliers = 0;
 
-  for (int j = 0; j <= curKfIdx - kMinLoopGap; ++j) {
-    const Keyframe& cand = keyframes_[j];
-    if (cand.keypoints.size() < 20) continue;
-    float dist = (cur.T_world_base.t - cand.T_world_base.t).norm();
-    if (dist > kMaxLoopSearchDistM) continue;
+    for (int j = 0; j <= curKfIdx - kMinLoopGap; ++j) {
+      const Keyframe& cand = keyframes_[j];
+      if (cand.keypoints.size() < 20) continue;
+      float dist = (cur.T_world_base.t - cand.T_world_base.t).norm();
+      if (dist > kMaxLoopSearchDistM) continue;
 
-    SE3 T_cand_cur_cam;
-    int inliers = 0;
-    float rmse = 0.0f;
-    if (matchKeypointsRansac(cand.keypoints, cur.keypoints, 0.045f, 100, 15, T_cand_cur_cam, inliers, rmse)) {
-      if (rmse < 0.045f && inliers > bestInliers) {
-        SE3 T_cand_cur_base = T_base_cam_ * T_cand_cur_cam * T_base_cam_.inverse();
-        SE3 expected = cand.T_world_base.inverse() * cur.T_world_base;
-        if ((T_cand_cur_base.t - expected.t).norm() < 1.8f) {
-          bestInliers = inliers;
-          bestCandidate = j;
-          bestT_cand_cur_base = T_cand_cur_base;
+      SE3 T_cand_cur_cam;
+      int inliers = 0;
+      float rmse = 0.0f;
+      if (matchKeypointsRansac(cand.keypoints, cur.keypoints, 0.045f, 100, 15, T_cand_cur_cam, inliers, rmse)) {
+        if (rmse < 0.045f && inliers > bestInliers) {
+          SE3 T_cand_cur_base = T_base_cam_ * T_cand_cur_cam * T_base_cam_.inverse();
+          SE3 expected = cand.T_world_base.inverse() * cur.T_world_base;
+          if ((T_cand_cur_base.t - expected.t).norm() < 1.8f) {
+            bestInliers = inliers;
+            bestCandidate = j;
+            bestT_cand_cur_base = T_cand_cur_base;
+          }
         }
+      }
+    }
+
+    if (bestCandidate >= 0) {
+      addLoopEdge(bestCandidate, curKfIdx, bestT_cand_cur_base);
+      return true;
+    }
+  }
+
+  // 2. 360-degree heading-invariant 2D LiDAR loop closure (works even on 180 deg reversed revisits)
+  if (cur.lidarPts.size() >= 32) {
+    struct CandDist { int idx; float distSq; };
+    std::vector<CandDist> nearCands;
+    const float maxDistSq = kMaxLoopSearchDistM * kMaxLoopSearchDistM;
+    for (int j = 0; j <= curKfIdx - kMinLoopGap; ++j) {
+      const Keyframe& cand = keyframes_[j];
+      if (cand.lidarPts.size() < 32) continue;
+      float dx = cur.T_world_base.t.x - cand.T_world_base.t.x;
+      float dy = cur.T_world_base.t.y - cand.T_world_base.t.y;
+      float d2 = dx * dx + dy * dy;
+      if (d2 <= maxDistSq) nearCands.push_back({j, d2});
+    }
+    if (!nearCands.empty()) {
+      std::sort(nearCands.begin(), nearCands.end(), [](const CandDist& a, const CandDist& b) {
+        return a.distSq < b.distSq;
+      });
+      if (nearCands.size() > 6) nearCands.resize(6);
+
+      LidarScan2D curScan;
+      curScan.stampSec = cur.stampSec;
+      curScan.pts = cur.lidarPts;
+
+      int bestCand = -1;
+      LidarMatchResult bestRes;
+      for (const auto& cd : nearCands) {
+        const Keyframe& cand = keyframes_[cd.idx];
+        SE3 expected = cand.T_world_base.inverse() * cur.T_world_base;
+        float er = 0, ep = 0, eyaw = 0;
+        rpyFromRotation(expected.R, er, ep, eyaw);
+
+        LidarMatchResult res;
+        if (matchScanLoopClosure360(cand.lidarPts, curScan, expected.t.x, expected.t.y, eyaw, res)) {
+          float driftErr = std::hypot(res.dx - expected.t.x, res.dy - expected.t.y);
+          float yawDrift = std::abs(wrapAngleDiff(res.dyaw, eyaw));
+          if (driftErr < 1.8f && yawDrift < 1.0f) {
+            if (bestCand < 0 || res.inliers > bestRes.inliers ||
+                (res.inliers == bestRes.inliers && res.rmseM < bestRes.rmseM)) {
+              bestCand = cd.idx;
+              bestRes = res;
+            }
+          }
+        }
+      }
+
+      if (bestCand >= 0) {
+        SE3 T_cand_cur_base{rotationFromRPY(0.0f, 0.0f, bestRes.dyaw), Vec3f{bestRes.dx, bestRes.dy, 0.0f}};
+        addLoopEdge(bestCand, curKfIdx, T_cand_cur_base);
+        return true;
       }
     }
   }
 
-  if (bestCandidate < 0) return false;
-  addLoopEdge(bestCandidate, curKfIdx, bestT_cand_cur_base);
-  return true;
+  return false;
 }
 
 void MapBackend::optimizePoseGraph(int iterations) {
   const int n = static_cast<int>(keyframes_.size());
   if (n < 2 || edges_.empty()) return;
 
-  // For n <= 80 solve exact dense Gauss-Newton via Cholesky; for larger graphs run damped
+  // For n <= 120 solve exact dense Gauss-Newton via Cholesky; for larger graphs run damped
   // neighbor-weighted coordinate relaxation with hoisted adjacency lists.
-  const bool useDirect = (n <= 80);
+  const bool useDirect = (n <= 120);
 
   if (useDirect) {
     const int dim = (n - 1) * 6;
@@ -662,11 +749,20 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
     for (int x = 2; x < frame.width - 2; x += kFuseStep) {
       const size_t idx = static_cast<size_t>(y) * frame.width + x;
       const float z = frame.depth[idx];
-      if (z <= 0.0f) continue;
+      if (!std::isfinite(z) || z <= 0.0f) continue;
 
-      Vec3f pSm = T_sm_cam.transform(frame.vertices[idx]);
+      const Vec3f& vCam = frame.vertices[idx];
+      if (!vCam.isFinite()) continue;
+      const Vec3f& nCam = frame.normals[idx];
+      const bool validNormal = nCam.isFinite() && nCam.normSq() > 0.5f;
+      if (validNormal) {
+        float rayLen = vCam.norm();
+        if (rayLen > 1e-4f && std::abs(vCam.dot(nCam)) < 0.20f * rayLen) continue;
+      }
+
+      Vec3f pSm = T_sm_cam.transform(vCam);
       if (!pSm.isFinite()) continue;
-      Vec3f nSm = T_sm_cam.R * frame.normals[idx];
+      Vec3f nSm = validNormal ? (T_sm_cam.R * nCam) : Vec3f{0.0f, 0.0f, 1.0f};
 
       VoxelKey key{
           quantize(pSm.x, invVoxelSize_),
@@ -703,12 +799,15 @@ void MapBackend::fuseFrame(const RgbdFrame& frame, const SE3& T_world_cam) {
         ++currentTotal;
       } else {
         Voxel& v = it->second;
+        // Depth-confidence weighting: crisp close pixels dominate noisy far pixels while
+        // v.weight stays a true hit count so minWeight=2 speckle filtering remains exact.
+        float obsConf = std::clamp(2.25f / std::max(z * z, 1e-4f), 0.35f, 3.0f);
         uint16_t nw = static_cast<uint16_t>(std::min<int>(kMaxVoxelWeight, v.weight + 1));
-        float alpha = 1.0f / static_cast<float>(nw);
+        float alpha = obsConf / (static_cast<float>(v.weight) + obsConf);
         v.x += (pSm.x - v.x) * alpha;
         v.y += (pSm.y - v.y) * alpha;
         v.z += (pSm.z - v.z) * alpha;
-        if (nSm.normSq() > 0.5f) {
+        if (validNormal && nSm.isFinite() && nSm.normSq() > 0.5f) {
           v.nx += (nSm.x - v.nx) * alpha;
           v.ny += (nSm.y - v.ny) * alpha;
           v.nz += (nSm.z - v.nz) * alpha;
@@ -866,6 +965,11 @@ bool MapBackend::saveMapBinary(const std::string& path) const {
       f.write(reinterpret_cast<const char*>(kp.desc.data()), sizeof(kp.desc));
       if (!f) return false;
     }
+    uint32_t lidarCount = static_cast<uint32_t>(kf.lidarPts.size());
+    if (!writePod(f, lidarCount)) return false;
+    for (const auto& lp : kf.lidarPts) {
+      if (!writePod(f, lp.x) || !writePod(f, lp.y) || !writePod(f, lp.nx) || !writePod(f, lp.ny)) return false;
+    }
   }
 
   uint32_t edgeCount = static_cast<uint32_t>(edges_.size());
@@ -932,6 +1036,16 @@ bool MapBackend::loadMapBinary(const std::string& path) {
       }
       f.read(reinterpret_cast<char*>(kp.desc.data()), sizeof(kp.desc));
       if (!f) return false;
+    }
+    uint32_t lidarCount = 0;
+    if (!readPod(f, lidarCount) || lidarCount > 512) return false;
+    kfs[i].lidarPts.resize(lidarCount);
+    for (uint32_t j = 0; j < lidarCount; ++j) {
+      auto& lp = kfs[i].lidarPts[j];
+      if (!readPod(f, lp.x) || !readPod(f, lp.y) || !readPod(f, lp.nx) || !readPod(f, lp.ny) ||
+          !std::isfinite(lp.x) || !std::isfinite(lp.y) || !std::isfinite(lp.nx) || !std::isfinite(lp.ny)) {
+        return false;
+      }
     }
   }
 

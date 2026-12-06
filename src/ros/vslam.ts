@@ -45,6 +45,7 @@ export function buildVslamConfig(entry: RobotEntry, profile: Profile): VslamStar
     depthInfoTopic: vslam.depthInfoTopic,
     odomTopic: vslam.odomTopic,
     imuTopic: vslam.imuTopic,
+    scanTopic: profile.scanTopic,
     minDepthM: vslam.depthRangeM.min,
     maxDepthM: vslam.depthRangeM.max,
     camX: vslam.cameraMount.x,
@@ -53,6 +54,14 @@ export function buildVslamConfig(entry: RobotEntry, profile: Profile): VslamStar
     camRoll: vslam.cameraMount.roll,
     camPitch: vslam.cameraMount.pitch,
     camYaw: vslam.cameraMount.yaw,
+    minLidarM: vslam.lidarRangeM.min,
+    maxLidarM: vslam.lidarRangeM.max,
+    lidarX: vslam.lidarMount.x,
+    lidarY: vslam.lidarMount.y,
+    lidarZ: vslam.lidarMount.z,
+    lidarRoll: vslam.lidarMount.roll,
+    lidarPitch: vslam.lidarMount.pitch,
+    lidarYaw: vslam.lidarMount.yaw,
   }
 }
 
